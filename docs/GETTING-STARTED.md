@@ -13,8 +13,11 @@ This page is for beginners. You do not need to know C, Swift or build systems to
 - An iPhone or iPad with an **A14 or M1 chip or newer**, on iOS/iPadOS 17 or later.
 - A sideloader: SideStore, AltStore, Feather, FlareStore or similar.
 - A way to turn on **JIT**: StikDebug, TrollStore, or Foundry's own helper on iOS 26 or later.
-- A Mac with Xcode **once**, to make the toolchain (step 3).
-- A Claude account, and the macOS `claude` program from Anthropic's download (not included).
+- A Mac with Xcode **once**, to make the toolchain (step 3). No Mac? Use the **macOS VM built into
+  Foundry** instead: install Xcode inside it (see BUILD-YOUR-TOOLCHAIN).
+- **Your own AI.** Foundry comes with no AI account, key or server. Bring one of these:
+  - your own Claude account and the macOS `claude` program from Anthropic's download (not included), or
+  - your own AI server for the **Chat** tab (see "Use your own AI" below).
 - About **8 GB free** storage for the toolchain and your projects.
 
 ## 2. Install Foundry
@@ -51,6 +54,28 @@ Documents/
 
 Claude reads `Projects/CLAUDE.md` and the build notes before each build. Keep those files:
 they are how Claude remembers the phone's quirks between sessions.
+
+## Use your own AI
+
+Foundry does not include or pay for any AI. Everything below uses **your own** account or server,
+and your keys stay on your phone (the Chat key is kept in the iPhone Keychain).
+
+**Claude tab (Claude Code):** sign in with your own Claude account when `claude` asks, or set your
+own API key the way Anthropic's Claude Code docs describe. Your usage is billed to you.
+
+**Chat tab (any OpenAI-style server):** the Chat tab talks to any server that speaks the
+OpenAI `/v1/chat/completions` API. Open Chat › gear › **Server settings** and fill in:
+
+- **Server**: your server's address, for example:
+  - `http://127.0.0.1:8080/v1`: a model running on this phone (for example `llama-server`). This is the default.
+  - `https://your-pc.example/v1`: your own PC running `llama-server`, Ollama or LM Studio, reached
+    through your own tunnel (for example Cloudflare Tunnel or Tailscale).
+  - a hosted AI provider's OpenAI-style address, with your own API key.
+- **Model**: the model name, or leave it blank for the server's default.
+- **API key**: your own key (leave blank if your server needs none).
+
+"Share chats with PC" is off by default. Turn it on only if you run your own chat hub on your PC
+and put its address in the hub box.
 
 ## 5. Get your app out
 

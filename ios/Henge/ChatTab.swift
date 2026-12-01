@@ -44,7 +44,7 @@ enum ChatPrefs {
     static let thinkingKey = "chat.thinking"
     static let showThinkingKey = "chat.showThinking"
     static let phoneURL = "http://127.0.0.1:8080/v1"
-    static let homeURL = "https://ai.phoap.org/v1" // the PC's permanent tunnel
+    static let homeURL = phoneURL // default: an OpenAI-style server on this phone; set your own in Server settings
 
     /// Accepts "host", "https://host", "https://host/" or ".../v1/" and gives ".../v1".
     static func normalized(_ raw: String) -> String {
@@ -61,9 +61,9 @@ enum ChatPrefs {
     static let useHubKey = "chat.useHub"
     static let hubURLKey = "chat.hubURL"
     static let hubChatKey = "chat.hubChat"
-    static let hubHome = "https://hub.phoap.org/hub"
+    static let hubHome = "https://your-pc.example/hub"
 
-    static var useHub: Bool { UserDefaults.standard.object(forKey: useHubKey) as? Bool ?? true }
+    static var useHub: Bool { UserDefaults.standard.object(forKey: useHubKey) as? Bool ?? false }
     static var hubURL: String {
         let s = UserDefaults.standard.string(forKey: hubURLKey) ?? ""
         return s.isEmpty ? hubHome : s
@@ -1113,7 +1113,7 @@ struct ChatWindow: View {
     @State private var draft = ""
     @State private var showServer = false
     @State private var showChats = false
-    @AppStorage(ChatPrefs.useHubKey) private var useHub = true
+    @AppStorage(ChatPrefs.useHubKey) private var useHub = false
     @State private var picks: [PhotosPickerItem] = []
     @State private var photos: [ChatImage] = []
     @State private var loadingPhotos = false
@@ -1618,7 +1618,7 @@ struct ChatServerSheet: View {
     @State private var urlText = ""
     @State private var key = ""
     @State private var showKey = false
-    @AppStorage(ChatPrefs.useHubKey) private var useHub = true
+    @AppStorage(ChatPrefs.useHubKey) private var useHub = false
     @State private var hubText = ""
 
     var body: some View {
@@ -1647,13 +1647,12 @@ struct ChatServerSheet: View {
                         }
                     }
                     .disabled(chat.finding || key.isEmpty)
-                    Text("Checks that your PC (ai.phoap.org) answers and switches to it. It needs the key saved below.")
+                    Text("Checks that the default server answers and switches to it. It needs the key saved below.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("Server") {
                     TextField(ChatPrefs.homeURL, text: $urlText)
                         .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                    Button("Use my PC (ai.phoap.org)") { urlText = ChatPrefs.homeURL }
                     Button("Use this phone (127.0.0.1:8080)") { urlText = ChatPrefs.phoneURL }
                     TextField("Model (blank = server's default)", text: $model)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()

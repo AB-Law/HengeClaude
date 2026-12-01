@@ -6,6 +6,11 @@ You make your own copy from software you are allowed to use. It is for your own 
 
 You need a Mac with Xcode **once**, for the Apple parts. Everything else is free and open source.
 
+**No Mac? Use the macOS VM built into Foundry.** Foundry can still run macOS on the phone
+(the engine by Leviidev). Start the macOS VM in Foundry, install Xcode and Homebrew inside it,
+and do Step 1 there. It is slower than a real Mac, but it works the same. Then use the VM's
+shared folder to move the finished `Toolchain` folder into Foundry (see Step 2).
+
 ---
 
 ## What ends up in the folder
@@ -26,7 +31,7 @@ Projects/Toolchain/
 
 Size: about 3 GB.
 
-## Step 1 - On a Mac: make the base folder
+## Step 1 - On a Mac (or Foundry's macOS VM): make the base folder
 
 Needs Xcode and Homebrew (`brew install python cmake ninja`). Set `BREW` to Homebrew's folder:
 
@@ -41,6 +46,9 @@ arm64 parts and builds the small shell `sh` from `sh.c`.
 
 Zip `~/Desktop/Toolchain`, AirDrop it to the phone, and unpack it in the Files app into
 Files › On My iPhone › Foundry › **Projects**, so you get `Projects/Toolchain/bin/clang`.
+
+**Used the macOS VM?** Copy `Toolchain` into the VM's shared folder. It shows up in
+Files › On My iPhone › Foundry › **Shared**. Move it from there into **Projects**.
 
 Then open Foundry (with JIT on) and in the terminal check:
 
@@ -79,7 +87,7 @@ download tool, then unpack with Python (`lzma` + `tarfile`), not `tar` from stdi
   preprocessor on the phone, so use `henge-windres.py` (step 6).
 - **Rust:** download the `stable` channel manifest and the aarch64-apple-darwin parts listed in it
   from static.rust-lang.org. Proc-macros link as macOS, so they need a macOS SDK stub
-  (`macsdk/`). Make it on a Mac with Xcode: those `.tbd` stubs are Apple's too, so they stay private.
+  (`macsdk/`). Make it on a Mac with Xcode (or in Foundry's macOS VM): those `.tbd` stubs are Apple's too, so they stay private.
 
 ## Step 6 - The helper shims
 

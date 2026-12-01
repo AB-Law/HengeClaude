@@ -22,8 +22,11 @@ install to your first IPA.
 
 ## What you need
 - iPhone/iPad with A14 or M1 or newer, iOS 17+, a sideloader and JIT.
-- Your own Toolchain folder (not included: it contains Apple's SDK). Make it once with a Mac:
-  see BUILD-YOUR-TOOLCHAIN.
+- **Your own AI:** your own Claude account for the Claude tab, and/or your own OpenAI-style server
+  or API key for the Chat tab. Foundry ships with no AI account, key or server: see
+  "Use your own AI" in GETTING-STARTED.
+- Your own Toolchain folder (not included: it contains Apple's SDK). Make it once with a Mac,
+  or with the **macOS VM built into Foundry** if you have no Mac: see BUILD-YOUR-TOOLCHAIN.
 
 ## Known issues
 - A tool exits with **127**: the code area is full. Close and reopen Foundry. Normal on long builds.
