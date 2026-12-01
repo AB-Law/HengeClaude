@@ -22,7 +22,7 @@ This page is for beginners. You do not need to know C, Swift or build systems to
 
 ## 2. Install Foundry
 
-1. Download `Foundry-0.4.0-101.207-unsigned.ipa` from the Releases page.
+1. Download `Foundry-0.4.0-101.209-unsigned.ipa` from the Releases page.
 2. Install it with your sideloader. If your certificate allows it, add the **increased memory limit** entitlement.
 3. Open Foundry, go to Settings and **set up JIT**. The first screen says **JIT on** when it works.
    Do this every time you open Foundry. Without JIT, compilers cannot run.
