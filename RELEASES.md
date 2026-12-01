@@ -1,6 +1,6 @@
 # Foundry 0.4.0 (101.207)
 
-Henge is now **Foundry**: a workshop for building iPhone apps **on your iPhone**, with Claude Code
+**Foundry** is a workshop for building iPhone apps **on your iPhone**, with Claude Code
 doing the work. You say what you want ("port this open-source game"), Claude writes the code,
 builds it on the phone and fixes the errors. You get an unsigned IPA to sideload.
 
@@ -8,7 +8,7 @@ builds it on the phone and fixes the errors. You get an unsigned IPA to sideload
 install to your first IPA.
 
 ## What's new
-- New name and icon. Installs **over** Henge (same app ID) and keeps all your files.
+- New name and icon: **Foundry**. Updating from an older build? Install over it; your files stay.
 - **Claude tab** is the first tab: the Claude Code terminal (bring your own `claude` program).
 - **Screenshots and files for Claude:** attach a screenshot or any file in the Claude tab so
   Claude can see what went wrong.
@@ -31,6 +31,8 @@ install to your first IPA.
 - Games using MoltenVK may crash when started a second time in one session: reopen Foundry.
 - `./configure` scripts that run test programs can crash the app. Claude uses the recipes in BUILD-NOTES instead.
 - One build job at a time (`make -j1`).
+
+Foundry is built on the engine by Leviidev. Thank you.
 
 # Henge 0.3.0 (101.153)
 
