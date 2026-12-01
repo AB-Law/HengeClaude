@@ -220,6 +220,15 @@ void henge_ios_jit_log_footprint(const char *tag)
              info.phys_footprint / (1024.0 * 1024.0),
              info.resident_size  / (1024.0 * 1024.0),
              avail / (1024.0 * 1024.0));
+    /* What the footprint is made of, and what is resident beside it: internal is Henge's own memory (the code
+       cache, the translator's tables), compressed what iOS has squeezed of it, external the file-backed pages (a
+       Mac's RAM file: outside the footprint, but real memory all the same, which is what an 8 GB device runs out
+       of), graphics the GPU's (the Mac's surfaces and textures). */
+    if (count >= TASK_VM_INFO_COUNT)
+        HENGE_LOG("footprint[%s]: internal=%.0f compressed=%.0f external(file-backed)=%.0f graphics=%.0f peak=%.0f MiB",
+                 tag ? tag : "", info.internal / (1024.0 * 1024.0), info.compressed / (1024.0 * 1024.0),
+                 info.external / (1024.0 * 1024.0), info.ledger_tag_graphics_footprint / (1024.0 * 1024.0),
+                 info.ledger_phys_footprint_peak / (1024.0 * 1024.0));
 }
 
 size_t henge_ios_available_memory(void)
@@ -554,6 +563,16 @@ static void henge_ios_release_high_hold(void)
             vm_deallocate(mach_task_self(), g_high_hold[i], (vm_size_t)g_high_parts[i].bytes);
             g_high_hold[i] = 0;
         }
+}
+
+/* A Mac is starting: its RAM is one mapping of several GB, and with the blocks held the largest free piece is the
+   2.5 GB after the JIT view, which left a Mac 2 GB whatever it asked for. Give them back, unless a Mac app has
+   already been handed them. */
+HENGE_EXPORT void henge_ios_release_high_room(void)
+{
+    bool held = g_high_hold[0] || g_high_hold[1] || g_high_hold[2];
+    henge_ios_release_high_hold();
+    if (held && !g_high_hold_given) HENGE_LOG("released the high holds: the room is the Mac's RAM");
 }
 
 /* The held blocks, once, for the translation layer to place large reservations in (they stay held: those are mapped
@@ -999,6 +1018,7 @@ HengeDualMapping henge_ios_jit_allocate(size_t bytes)
     return henge_ios_jit_allocate_real(bytes);
 }
 int henge_ios_take_high_room(void **base, size_t *bytes) { (void)base, (void)bytes; return 0; }
+void henge_ios_release_high_room(void) {}
 bool henge_ios_jit_prewarm(size_t bytes) { (void)bytes; return false; }
 bool henge_ios_jit_prewarm_self(size_t bytes) { (void)bytes; return false; }
 bool henge_ios_jit_reserve_bottom(size_t end) { (void)end; return true; }

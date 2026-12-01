@@ -1,4 +1,6 @@
 #include "harness.h"
+#include "exception.h"
+#include "translate.h"
 
 #include <mach/mach_time.h>
 #include <stdlib.h>
@@ -8,11 +10,15 @@ DECLARE_PROGRAM(p_brk_undef);
 DECLARE_PROGRAM(p_dabt);
 DECLARE_PROGRAM(p_el0);
 DECLARE_PROGRAM(p_sysregs);
+DECLARE_PROGRAM(p_sysreg_fast);
+DECLARE_PROGRAM(p_sysreg_el0);
 DECLARE_PROGRAM(p_irq);
 DECLARE_PROGRAM(p_fptrap);
 DECLARE_PROGRAM(p_psci);
 DECLARE_PROGRAM(p_smc);
 DECLARE_PROGRAM(p_smc_nomaint);
+DECLARE_PROGRAM(p_smc_far);
+DECLARE_PROGRAM(p_farregs);
 extern const char exc_programs_begin[], exc_programs_finish[];
 
 #define ACK_PA 0x20000000ull
@@ -124,6 +130,48 @@ int main(void) {
     mach_timebase_info(&tb);
     check("host", "mach_absolute_time is 24 MHz (timebase 125/3)", (uint64_t)tb.numer * 1000 + tb.denom, 125003);
 
+    static const TestProgram sf = TEST_PROGRAM(p_sysreg_fast);
+    m.stats_interval = 1000000;
+    uint64_t mrs0 = m.stats.helper[HV_OP_MRS], msr0 = m.stats.helper[HV_OP_MSR];
+    uint64_t f2 = m.stats.flush_why[2], f3 = m.stats.flush_why[3];
+    if (!run(&sf, &c, 0)) {
+        m.stats_interval = 0;
+        check("sysreg_fast", "UAO #1", c.x[1], 1u << 23);
+        check("sysreg_fast", "UAO #0", c.x[2], 0);
+        check("sysreg_fast", "UAO reg", c.x[3], 1u << 23);
+        check("sysreg_fast", "CONTEXTIDR_EL1", c.x[4], 0x1234);
+        check("sysreg_fast", "ACTLR_EL1", c.x[5], 0x5678);
+        check("sysreg_fast", "AMAIR_EL1", c.x[6], 0x9abc);
+        check("sysreg_fast", "MDSCR_EL1", c.x[7], 0xdef0);
+        check("sysreg_fast", "VBAR_EL1 mask", c.x[9], c.x[8]);
+        check("sysreg_fast", "CNTKCTL_EL1", c.x[10], 3);
+        check("sysreg_fast", "el0_cnt mirrored", c.el0_cnt, 3);
+        check("sysreg_fast", "DCZID_EL0", c.x[11], 4);
+        check("sysreg_fast", "OSLSR_EL1", c.x[12], 8);
+        check("sysreg_fast", "PAuth key read", c.x[13], 0);
+        check("sysreg_fast", "PMU read", c.x[14], 0);
+        check("sysreg_fast", "impdef read", c.x[15], 0);
+        check("sysreg_fast", "SCTLR PAC inline bits", c.x[18], (c.x[17] | (1ull << 31) | 0x180) & ~0x20ull);
+        check("sysreg_fast", "NZCV preserved", c.x[19], 0xa0000000);
+        check("sysreg_fast", "SCTLR WXN slow", c.x[20], c.x[18] | (1ull << 19));
+        check("sysreg_fast", "TTBR1 changed slow", c.x[21], c.x[16] ^ 0x1000);
+        check("sysreg_fast", "0 MRS traps", m.stats.helper[HV_OP_MRS] - mrs0, 0);
+        check("sysreg_fast", "only 2 slow MSR traps (WXN + TTBR1)", m.stats.helper[HV_OP_MSR] - msr0, 2);
+        check("sysreg_fast", "SCTLR WXN TLB flush", m.stats.flush_why[2] - f2, 1);
+        check("sysreg_fast", "TTBR1 changed TLB flush", m.stats.flush_why[3] - f3, 1);
+    }
+    m.stats_interval = 0;
+
+    static const TestProgram se = TEST_PROGRAM(p_sysreg_el0);
+    if (!run(&se, &c, 0)) {
+        check("sysreg_el0", "CNTFRQ EL1", c.x[0], 24000000);
+        check("sysreg_el0", "DCZID EL0", c.x[1], 4);
+        check("sysreg_el0", "CNTFRQ EL0", c.x[2], 24000000);
+        check("sysreg_el0", "2 UNDEF traps (PAuth+UAO)", c.x[24], 2);
+        check("sysreg_el0", "last ESR UNDEF", c.x[20], 0x02000000);
+        check("sysreg_el0", "vector lower EL", c.x[25], 0x400);
+    }
+
     static const TestProgram irq = TEST_PROGRAM(p_irq);
     m.percpu[0].irq_line = 1;
     if (!run(&irq, &c, 0)) {
@@ -154,6 +202,17 @@ int main(void) {
         check("psci", "PSCI_FEATURES(CPU_ON)", c.x[2], 0);
     }
 
+    static const TestProgram fr = TEST_PROGRAM(p_farregs);
+    if (!run(&fr, &c, 0)) {
+        check("farregs", "TTBR0_EL1 read back", c.x[2], 0x0005000012340000ull);
+        check("farregs", "TTBR0_EL1 in the HvCpu", c.ttbr0_el1, 0x0005000012340000ull);
+        check("farregs", "CONTEXTIDR_EL1", c.x[4], 0x77);
+        check("farregs", "CONTEXTIDR_EL1 through x18", c.x[5], 0x99);
+        check("farregs", "DCZID_EL0", c.x[6], 4);
+        check("farregs", "CONTEXTIDR_EL1 from XZR", c.x[7], 0);
+        check("farregs", "CONTEXTIDR_EL1 in the HvCpu", c.contextidr_el1, 0x2a);
+    }
+
     /* Self-modifying code runs from a writable copy. */
     const TestProgram *smc_progs[2];
     static const TestProgram smc1 = TEST_PROGRAM(p_smc), smc2 = TEST_PROGRAM(p_smc_nomaint);
@@ -167,6 +226,61 @@ int main(void) {
         memcpy(code, p->start, len);
         TestProgram copy = {p->name, NULL, code, code + ((const char *)p->end - (const char *)p->start)};
         if (!run(&copy, &c, 0)) check(p->name, "1 then 2 after patching", c.x[1], 3);
+    }
+
+    /* HV_SMC_FINE: writes to a page with translated code, away from the code, keep its blocks; a write onto
+       translated code drops them, and the new code runs. With HV_SMC_FINE=0 every one of the four writes that
+       finds blocks drops them. */
+    {
+        static const TestProgram far = TEST_PROGRAM(p_smc_far);
+        size_t len = (const char *)far.end - (const char *)far.start + 4;
+        memcpy(code, far.start, len);
+        memset(code + 0x1000, 0, 0x200);
+        hv_dma_written(&m, ADDR(code), 16384);
+        TestProgram copy = {far.name, NULL, code, code + ((const char *)far.end - (const char *)far.start)};
+        uint64_t smc0 = m.stats.flush_smc, kept0 = m.stats.smc_kept;
+        if (!run(&copy, &c, 0)) {
+            check("smc_far", "data read back", c.x[6], 0x55);
+            check("smc_far", "new code ran", c.x[8], 1);
+            check("smc_far", "rewritten code ran", c.x[9], 2);
+            if (hv_knob[HV_K_SMCFINE]) {
+                check("smc_far", "writes that kept the blocks", m.stats.smc_kept - kept0, 3);
+                check("smc_far", "writes that dropped them", m.stats.flush_smc - smc0, 1);
+            }
+        }
+    }
+
+    /* HV_FIXED_ADDR: a posix_spawn call's attributes gain the flag for loading at the program's own address; a
+       call without attributes, or with ones that do not look like any, is left alone. */
+    {
+        static HvCpu s;
+        hv_cpu_reset(&s, &m);
+        uint64_t *desc = (uint64_t *)(void *)(stack + 0x400);
+        uint16_t *attr = (uint16_t *)(void *)(stack + 0x800);
+        desc[0] = 0x150, desc[1] = ADDR(attr), attr[0] = 0x0040, attr[1] = 0x1234;
+        s.x[2] = ADDR(desc);
+        hv_spawn_fixed(&s);
+        check("spawn", "flags gain 0x100", attr[0], 0x0140);
+        check("spawn", "the word after the flags", attr[1], 0x1234);
+        hv_spawn_fixed(&s);
+        check("spawn", "flags stay", attr[0], 0x0140);
+        attr[0] = 0, desc[0] = 8; /* too small to be attributes */
+        hv_spawn_fixed(&s);
+        check("spawn", "a small block is left alone", attr[0], 0);
+        desc[0] = 0x150, desc[1] = 0; /* no attributes */
+        hv_spawn_fixed(&s);
+        check("spawn", "no attributes", attr[0], 0);
+        desc[1] = ADDR(exc_programs_begin); /* read-only memory */
+        uint16_t before;
+        memcpy(&before, exc_programs_begin, 2);
+        hv_spawn_fixed(&s);
+        check("spawn", "read-only attributes", *(const uint16_t *)(const void *)exc_programs_begin, before);
+        s.x[2] = 0;
+        hv_spawn_fixed(&s);
+        s.x[2] = 0x7000000000ull; /* nothing there */
+        hv_spawn_fixed(&s);
+        check("spawn", "calls counted", m.stats.spawns, 7);
+        check("spawn", "calls changed", m.stats.spawns_fixed, 2);
     }
 
     printf("%d checks, %d failures\n", checks, failures);

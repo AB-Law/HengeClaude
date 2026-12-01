@@ -65,11 +65,17 @@ enum JITBootstrap {
     /// where 1 GB and its records left a 2 GB Mac too little room in Setup, #70). A bigger cache fills and empties less
     /// often (macOS 27 filled 1 GB about once a minute) and costs more memory (its blocks' records come to about 0.75 of
     /// its size). Fixed for the launch: the region is claimed once.
-    static let defaultCodeCacheMB: Int = Entitlements.memoryLimitAtLaunch >= 5_500 << 20 ? 1536
-        : Entitlements.memoryLimitAtLaunch >= 3_500 << 20 ? 1024 : 512
+    /// The limit is not the whole story: an 8 GB iPad reports an 8 GB limit, but a Mac's 4 GB of RAM (outside the limit,
+    /// yet real memory), a 1.5 GB cache and its records leave iOS so little that it closes Henge. 1.5 GB only where the
+    /// device has more than 8 GB.
+    static let defaultCodeCacheMB: Int = {
+        let limit = Entitlements.memoryLimitAtLaunch, physical = ProcessInfo.processInfo.physicalMemory
+        if limit >= 5_500 << 20 { return physical > 9 << 30 ? 1536 : 1024 }
+        return limit >= 3_500 << 20 ? 1024 : 512
+    }()
     static let jitBytes: Int = {
         switch (UserDefaults.standard.object(forKey: codeCacheKey) as? Int) ?? defaultCodeCacheMB {
-        case 1536: return 1536 << 20
+        case 1536, 2048: return 1536 << 20 // 2 GB was offered briefly: no room for it below 0x7000000000, JIT failed
         case 512: return 512 << 20
         default: return 1024 << 20
         }
@@ -145,8 +151,8 @@ enum JITBootstrap {
             lastFailure = "The debugger is attached but is not answering trap "
                         + "requests, and this device will not execute a MAP_JIT "
                         + "mapping either, so no executable memory could be "
-                        + "claimed. This happens when Henge was opened from StikDebug's "
-                        + "app list, which attaches without Henge's script: open Henge "
+                        + "claimed. This happens when Foundry was opened from StikDebug's "
+                        + "app list, which attaches without Foundry's script: open Foundry "
                         + "from the Home Screen and tap Turn On JIT. It also happens "
                         + "inside another container app."
         }
@@ -230,9 +236,9 @@ enum JITBootstrap {
     }
 
     /// Whether this device enforces TXM, so that only a trap servicer can grant
-    /// executable memory. Uses the same rule as the "TXM expected" line in the
-    /// log banner, so the two can never disagree.
-    static let deviceEnforcesTXM: Bool = HengeLog.expectsTXM(model: HengeLog.deviceModel)
+    /// executable memory. Read from the device tree (TXMDetection); the model
+    /// table answers only when that cannot be read. The log banner's TXM line shows both.
+    static let deviceEnforcesTXM: Bool = TXMDetection.fromDeviceTree ?? HengeLog.expectsTXM(model: HengeLog.deviceModel)
 
     /// Why the last prewarm failed, for the UI to show.
     ///
@@ -417,7 +423,7 @@ enum JITBootstrap {
         // checked against whichever app iOS actually installed — a container app hosting Henge
         // fails the query even when StikDebug is installed. open() has no such restriction.
         HengeLog.log("jit", "opening stikjit:// for bundle \(bundleID), pid \(getpid()); "
-                         + "Henge will be backgrounded and relaunched after attach")
+                         + "Foundry will be backgrounded and relaunched after attach")
         UIApplication.shared.open(launchURL, options: [:]) { success in
             if !success {
                 HengeLog.log("jit", "FAIL: open(stikjit://) did not succeed -- StikDebug is not installed")

@@ -8,6 +8,10 @@
 /* Copies what a .dmg holds at its top level into dir: every .app folder, and every lone Mach-O program. Returns how
    many it copied (0 if the image holds neither), or -1 with a reason in err. */
 int henge_tl_import_dmg(const char *dmg, const char *dir, char *err, size_t errlen);
+/* The same for a .zip (its .app folders at any depth, and lone programs at its top) and a flat .pkg installer (the
+   .app folders and the programs in bin folders its payloads install). Same results. */
+int henge_tl_import_zip(const char *zip, const char *dir, char *err, size_t errlen);
+int henge_tl_import_pkg(const char *pkg, const char *dir, char *err, size_t errlen);
 
 /* What an app or program is. kind: what its code needs, worst first (an app linking AppKit is HENGE_TL_APPKIT even
    if it also links Foundation). 0, or -1 with a reason in err. */
@@ -34,6 +38,40 @@ int henge_tl_run(const char *path, const char *out_path, char *err, size_t errle
 /* A Mac app ran in this launch: no Mac can start, and no other program run, until Henge is opened again. */
 int henge_tl_used(void);
 int henge_tl_ran_program(void);
+
+/* ---- a command-line program in a terminal (experimental; henge-tl-term.c), one per launch, no Mac after it ---- */
+typedef void (*HengeTlTermOutput)(const char *bytes, size_t len); /* what it draws; on a thread of its own */
+typedef void (*HengeTlTermOpen)(const char *url);                 /* a web page it wants opened */
+typedef void (*HengeTlTermExit)(int code);
+/* Loads and starts path with args (NULL-terminated, without the program's name), env ("NAME=value", NULL-terminated,
+   set in this process) and dir as the current folder, in a terminal of cols by rows. 0 once it runs, or -1 with a
+   reason in err. */
+int henge_tl_term_start(const char *path, const char *const *args, const char *const *env, const char *dir, int cols, int rows,
+                        HengeTlTermOutput output, HengeTlTermOpen open_url, HengeTlTermExit ended, char *err, size_t errlen);
+void henge_tl_term_write(const char *bytes, size_t len);
+void henge_tl_term_resize(int cols, int rows);
+/* Runs a compiler or linker (a Mac command-line program) in the app beside the terminal's program, once that is
+   loaded: its exit code, -1 when it could not be loaded. Again and again, one at a time. */
+typedef void (*HengeTlToolOutput)(void *context, const char *bytes, size_t len);
+int henge_tl_tool_run(const char *path, int argc, const char *const *argv, const char *const *env, const char *cwd,
+                      HengeTlToolOutput output, void *context);
+/* Where tools are found by name (ended by NULL), and how many compilers may run at once. After henge_tl_term_start. */
+void tl_tool_main_executor(void *identity, void *witness);
+void tl_tool_main_job(void *job);
+int tl_tool_on_main(void); /* this thread runs a tool's main actor */
+void tl_tool_off_main(void); /* says once that @MainActor code ran elsewhere */
+long tl_tool_stream_read(char *p, size_t n); /* from the calling tool's input */
+int tl_tool_std(int n, const void *caller); /* the descriptor 0-2 of the tool caller is in; -1 its output callback, -2 no tool */
+void tl_tool_print(const char *bytes, size_t len); /* tl_loader.h */
+void henge_tl_tool_setup(const char *const *folders, int copies, const char *const *env);
+/* Runs the program at path from its function entry until it ends (a game without its window); a later call loads a
+   newer build in its place. argv0: where it believes to be. env: variables over the app's. While it runs no tool does. */
+int henge_tl_program_run(const char *path, const char *argv0, const char *entry, const char *const *env, HengeTlToolOutput output, void *context);
+/* Makes the running program end; the running tools that henge_tl_tool_run started in this folder, and theirs. */
+void henge_tl_program_stop(void);
+void henge_tl_tool_stop(const char *cwd);
+/* Whether Henge is in the background: said with the exception that ended a program. */
+void henge_tl_tool_away(int away);
 
 /* ---- Mac apps with windows (experimental; henge-tl-app.m): an AppKit app runs on the main thread against Henge's
    AppKit, one per launch, and no Mac can start after it. ---- */

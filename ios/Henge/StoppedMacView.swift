@@ -31,13 +31,13 @@ struct StoppedMacView: View {
             Text(title).font(.headline)
             Text(detail).font(.subheadline).foregroundStyle(.white.opacity(0.7))
                 .multilineTextAlignment(.center)
-            if let start { Button("Start Mac", action: start).buttonStyle(.borderedProminent) }
-            Button("Close", action: close).buttonStyle(.bordered)
+            if let start { Button("Start Mac", action: start).buttonStyle(.borderedProminent).buttonBorderShape(.roundedRectangle(radius: 0)) }
+            Button("Close", action: close).buttonStyle(.bordered).buttonBorderShape(.roundedRectangle(radius: 0))
         }
         .foregroundStyle(.white)
         .padding(24)
         .frame(maxWidth: 360)
-        .background(Color(white: 0.10), in: RoundedRectangle(cornerRadius: 22))
+        .background(Color(white: 0.10), in: Rectangle())
         .accessibilityIdentifier("stopped-mac")
     }
 }

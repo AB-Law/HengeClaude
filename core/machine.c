@@ -1,4 +1,5 @@
 #include "machine.h"
+#include "window.h"
 
 #include <mach/mach.h>
 #include <mach/mach_time.h>
@@ -10,6 +11,7 @@
 
 #include "mmu.h"
 #include "sysreg.h"
+#include "translate.h"
 
 extern void hv_exit(void);
 extern void hv_helper_entry(void);
@@ -21,7 +23,8 @@ extern void hv_xjump_thunk(void);
 static int init_rest(HvMachine *m);
 
 int hv_knob[HV_K_COUNT];
-static const char *const hv_knob_names[HV_K_COUNT] = {"HV_NO_RAS", "HV_SUPERBLOCKS", "HV_GROUPS", "HV_WFI_SPIN", "HV_FLUSH", "HV_K1", "HV_K2", "HV_K3", "HV_TLBT", "HV_JIT_CAP", "HV_RECHECK", "HV_SYNC_WAIT", "HV_SWITCH_FLUSH", "HV_RANGE_DROP", "HV_MOVIMM", "HV_PREDSTAT", "HV_WALK_LOG", "HV_HOIST_CHECK", "HV_IJC_PAGES", "HV_DNS_PROXY"};
+static const char *const hv_knob_names[HV_K_COUNT] = {"HV_NO_RAS", "HV_SUPERBLOCKS", "HV_GROUPS", "HV_WFI_SPIN", "HV_FLUSH", "HV_K1", "HV_K2", "HV_K3", "HV_TLBT", "HV_JIT_CAP", "HV_RECHECK", "HV_SYNC_WAIT", "HV_SWITCH_FLUSH", "HV_RANGE_DROP", "HV_MOVIMM", "HV_PREDSTAT", "HV_WALK_LOG", "HV_HOIST_CHECK", "HV_IJC_PAGES", "HV_DNS_PROXY", "HV_JIT_SEGMENTS", "HV_SHARED_KEEP", "HV_EL0_WINDOW", "HV_TLB_FLUSH_ALL", "HV_FIXED_ADDR", "HV_SMC_FINE", "HV_REVIVE", "HV_HASH_BITS", "HV_TLBI_BLOCK"};
+uint32_t hv_hash_mask = (1u << HV_HASH_BITS_MIN) - 1;
 
 static void knobs_init(void) {
     for (int i = 0; i < HV_K_COUNT; i++)
@@ -33,6 +36,9 @@ static void knobs_init(void) {
        entries stale, not just the incoming one's). It was worth ~3% on a process-spawn loop; not worth guest memory. */
     if (!getenv("HV_IJC_PAGES")) hv_knob[HV_K_IJCPAGES] = 1;
     if (!getenv("HV_DNS_PROXY")) hv_knob[HV_K_DNSPROXY] = 1;
+    if (!getenv("HV_RANGE_DROP")) hv_knob[HV_K_RANGEDROP] = 256;
+    if (!getenv("HV_SYNC_WAIT")) hv_knob[HV_K_SYNCWAIT] = 1;
+    if (!getenv("HV_SMC_FINE")) hv_knob[HV_K_SMCFINE] = 2048;
 }
 
 int hv_knob_set(HvMachine *m, const char *name, int value) {
@@ -47,6 +53,7 @@ int hv_knob_set(HvMachine *m, const char *name, int value) {
 }
 
 int hv_machine_init(HvMachine *m, size_t jit_bytes) {
+    knobs_init();
     memset(m, 0, sizeof *m);
     if (hv_jit_region_open(&m->jit, jit_bytes) != 0) return -1;
     return init_rest(m);
@@ -91,8 +98,32 @@ static int init_rest(HvMachine *m) {
        a JIT check of 200 recompiled functions correct; bench times the same within noise). */
     hv_knob[HV_K_IJCPAGES] = getenv("HV_IJC_PAGES") ? atoi(getenv("HV_IJC_PAGES")) : 1;
     hv_knob[HV_K_DNSPROXY] = getenv("HV_DNS_PROXY") ? atoi(getenv("HV_DNS_PROXY")) : 1;
+    /* From upstream PR #218 (lemmylin): on an iPhone with 6 guest CPUs, macOS 27 spent about 76% of a core waiting for
+       other CPUs to acknowledge TLBIs. A range TLBI of up to 256 pages is done from the issuing CPU in one pass
+       (hv_tlbi_drop_remote_range) instead of posted to each CPU and waited for, and a CPU that does wait sleeps after
+       a short spin, leaving its core to the one it waits on. HV_RANGE_DROP=0 and HV_SYNC_WAIT=0: as before.
+       (That PR's third part, not counting a cache fill of another page as a race, is left out: a fill moves its
+       set's way 0 to way 1 (hv_ijc_fill), so a fill of any page can carry a dropped page's target past the drop.) */
+    hv_knob[HV_K_RANGEDROP] = getenv("HV_RANGE_DROP") ? atoi(getenv("HV_RANGE_DROP")) : 256;
+    hv_knob[HV_K_SYNCWAIT] = getenv("HV_SYNC_WAIT") ? atoi(getenv("HV_SYNC_WAIT")) : 1;
+    /* HV_TLB_FLUSH_ALL=1: a whole-TLB flush clears all the tables instead of the entries logged as filled (upstream
+       issue #75 measured the logged clear slower over a cold boot on a Mac; off until a device A/B says the same). */
+    if (getenv("HV_TLB_FLUSH_ALL")) hv_knob[HV_K_FLUSHALL] = atoi(getenv("HV_TLB_FLUSH_ALL"));
+    if (getenv("HV_GROUPS")) hv_knob[HV_K_GROUPS] = atoi(getenv("HV_GROUPS"));
+    /* HV_TLBI_BLOCK=1 (from Triptych, off unless asked): a TLBI by VA of a page that came from a 2 MB/1 GB block or a
+       Contiguous run drops the whole block, as hardware does. It fixed heap corruption in Windows, which splits a
+       2 MB mapping with one TLBI. For macOS: xnu's kernel uses block mappings too, so stale pages after a split are
+       possible there, but none has been seen; on, it costs a mark per block fill and more dropped pages per TLBI. */
+    if (getenv("HV_TLBI_BLOCK")) hv_knob[HV_K_TLBIBLOCK] = atoi(getenv("HV_TLBI_BLOCK"));
+    /* A write to a page with translated code only drops the page's blocks when it lands on instructions one was
+       made from (hv_code_written); the number is how many other writes a page takes before it is dropped anyway,
+       to be written freely again. HV_SMC_FINE=0: any write drops them, as before. */
+    hv_knob[HV_K_SMCFINE] = getenv("HV_SMC_FINE") ? atoi(getenv("HV_SMC_FINE")) : 2048;
     /* So the tests can run the translator these ways too (the iOS and --phone paths read them in knobs_init). */
     if (getenv("HV_SUPERBLOCKS")) hv_knob[HV_K_SUPERBLOCKS] = atoi(getenv("HV_SUPERBLOCKS"));
+    if (getenv("HV_JIT_SEGMENTS")) hv_knob[HV_K_JITSEGS] = atoi(getenv("HV_JIT_SEGMENTS"));
+    if (getenv("HV_SHARED_KEEP")) hv_knob[HV_K_SHAREDKEEP] = atoi(getenv("HV_SHARED_KEEP"));
+    if (getenv("HV_EL0_WINDOW")) hv_knob[HV_K_EL0WINDOW] = atoi(getenv("HV_EL0_WINDOW"));
     /* The exact check for an access in a page's last 15 bytes, in the access's out-of-line path (code size only):
        on the phone, Golden Gate's boot and login send 80-240K such accesses a second to the helper without it. It
        costs ~13% of the code (Mac 2026-11-09: 296-300 against 259-261 bytes a block), and the phone's code cache
@@ -104,19 +135,51 @@ static int init_rest(HvMachine *m) {
     size_t bytes = m->jit.capacity * sizeof(uint32_t);
     m->max_blocks = (uint32_t)(bytes / 160 < 4096 ? 4096 : bytes / 160);
     m->max_slots = m->max_blocks * 2;
+    m->block_chunk = m->max_blocks >= (1u << 16) ? 4096u : 32u;
+    m->nblock_chunks = m->max_blocks / m->block_chunk;
     m->blocks = calloc(m->max_blocks, sizeof(HvBlock));
     if (!m->blocks) return -1;
+    m->chunk_len = calloc(m->nblock_chunks ? m->nblock_chunks : 1, sizeof *m->chunk_len);
+    m->chunk_seg = calloc(m->nblock_chunks ? m->nblock_chunks : 1, sizeof *m->chunk_seg);
+    m->chunk_next = calloc(m->nblock_chunks ? m->nblock_chunks : 1, sizeof *m->chunk_next);
+    /* HV_HASH_BITS: more buckets than 2^21 (machine.h). Off (0): as before. */
+    if (getenv("HV_HASH_BITS")) hv_knob[HV_K_HASHBITS] = atoi(getenv("HV_HASH_BITS"));
+    int hash_bits = hv_knob[HV_K_HASHBITS];
+    if (hash_bits < HV_HASH_BITS_MIN) hash_bits = HV_HASH_BITS_MIN;
+    if (hash_bits > HV_HASH_BITS_MAX) hash_bits = HV_HASH_BITS_MAX;
+    hv_hash_mask = (1u << hash_bits) - 1;
+    m->hash = calloc(HV_BLOCK_HASH, sizeof *m->hash);
+    if (!m->hash) return -1;
+    m->hash_seen = calloc(HV_BLOCK_HASH / 32, sizeof *m->hash_seen);
+    if (!m->chunk_len || !m->chunk_seg || !m->chunk_next || !m->hash_seen) return -1;
+    hv_reset_block_chunks(m);
     m->stop_pc = ~0ull;
     m->stop_pc2 = ~0ull;
     m->chain = 1;
-    m->slots = calloc(m->max_slots, sizeof *m->slots);
+    m->slots = calloc((size_t)m->max_slots * 2, sizeof *m->slots);
     m->slot_site = calloc(m->max_slots, sizeof *m->slot_site);
     m->slot_stub = calloc(m->max_slots, sizeof *m->slot_stub);
     m->slot_cond = calloc(m->max_slots, sizeof *m->slot_cond);
     m->slot_xa = calloc(m->max_slots, sizeof *m->slot_xa);
     m->slot_xpa = calloc(m->max_slots, sizeof *m->slot_xpa);
     m->slot_xnext = calloc(m->max_slots, sizeof *m->slot_xnext);
-    if (!m->slots || !m->slot_site || !m->slot_stub || !m->slot_cond || !m->slot_xa || !m->slot_xpa || !m->slot_xnext) return -1;
+    m->slot_xprev = calloc(m->max_slots, sizeof *m->slot_xprev);
+    m->slot_tseg = calloc(m->max_slots, sizeof *m->slot_tseg);
+    m->slot_tprev = calloc(m->max_slots, sizeof *m->slot_tprev);
+    m->slot_tnext = calloc(m->max_slots, sizeof *m->slot_tnext);
+    m->slot_free = calloc(m->max_slots, sizeof *m->slot_free);
+    if (!m->slot_free) return -1;
+    /* HV_JIT_SEGMENTS: the code cache is a ring of this many segments (hv_jit_segments: HV_JIT_SEGS_DEFAULT unless
+       set; 1: no ring, a full region drops everything). The boot of macOS 27 on a phone fills 1.5 GB in about three
+       minutes and kept doing so: dropping it all meant translating the whole working set again each time.
+       The same number as hv_flush_blocks sets: this said 8 until 2026-11-23 while that said 128, and a machine
+       that never flushed everything (a phone's log: 0 full flushes, 26 evictions of about 197 ms) kept 8. */
+    hv_jit_ring(&m->jit, hv_jit_segments());
+    if (getenv("HV_STATS") || getenv("HV_JIT_SEGMENTS"))
+        fprintf(stderr, "henge: code cache ring: %u segments of %.1f MB (HV_JIT_SEGMENTS %s)\n", m->jit.nseg, (double)m->jit.seg_words * 4 / (1 << 20),
+                hv_knob[HV_K_JITSEGS] ? "set" : "not set: the default");
+    if (!m->slots || !m->slot_site || !m->slot_stub || !m->slot_cond || !m->slot_xa || !m->slot_xpa ||
+        !m->slot_xnext || !m->slot_xprev || !m->slot_tseg || !m->slot_tprev || !m->slot_tnext) return -1;
     for (int i = 0; i < HV_MAX_CPUS; i++) { /* untouched pages cost nothing, so every CPU gets its tables now */
         HvPerCpu *p = &m->percpu[i];
         p->ijc = calloc(HV_IJC_TABLES * HV_IJC_TABLE_BYTES / 8, 8);
@@ -134,17 +197,47 @@ static int init_rest(HvMachine *m) {
 
 __thread HvCpu *hv_self;
 
-void hv_dev_lock(HvMachine *m) {
-    if (pthread_mutex_trylock(&m->dev_mu) == 0) return;
-    uint64_t t0 = m->stats_interval ? mach_absolute_time() : 0;
-    pthread_mutex_lock(&m->dev_mu);
-    if (m->stats_interval) {
-        m->stats.dev_waits++;
-        m->stats.dev_wait_ticks += mach_absolute_time() - t0;
+static void dev_taken(HvMachine *m, const char *who) { /* under dev_mu */
+    if (m->dev_depth++ == 0) {
+        m->dev_hold_t0 = m->stats_interval ? mach_absolute_time() : 0;
+        m->dev_hold_by = who;
+        if (hv_self && hv_self->pc_state) __atomic_store_n(&hv_self->pc_state->dev_state, 2, __ATOMIC_RELAXED);
     }
 }
 
+void hv_dev_lock_by(HvMachine *m, const char *who) {
+    if (pthread_mutex_trylock(&m->dev_mu) == 0) {
+        dev_taken(m, who);
+        return;
+    }
+    uint64_t t0 = m->stats_interval ? mach_absolute_time() : 0;
+    const char *held_by = m->dev_hold_by; /* read without the lock: a name for the log, a string that stays */
+    if (hv_self && hv_self->pc_state) __atomic_store_n(&hv_self->pc_state->dev_state, 1, __ATOMIC_RELAXED);
+    pthread_mutex_lock(&m->dev_mu);
+    if (hv_self && hv_self->pc_state && m->dev_depth) __atomic_store_n(&hv_self->pc_state->dev_state, 2, __ATOMIC_RELAXED);
+    if (m->stats_interval) {
+        uint64_t dt = mach_absolute_time() - t0;
+        m->stats.dev_waits++;
+        m->stats.dev_wait_ticks += dt;
+        if (dt >= 24000) m->stats.dev_wait_1ms++;
+        if (dt >= 240000) m->stats.dev_wait_10ms++;
+        if (dt > m->stats.dev_wait_longest) m->stats.dev_wait_longest = dt, m->stats.dev_wait_longest_by = who, m->stats.dev_wait_longest_for = held_by;
+    }
+    dev_taken(m, who);
+}
+
 void hv_dev_unlock(HvMachine *m) {
+    if (--m->dev_depth == 0) {
+        if (m->dev_hold_t0) {
+            uint64_t dt = mach_absolute_time() - m->dev_hold_t0;
+            if (dt >= 24000) m->stats.dev_hold_1ms++;
+            if (dt >= 240000) m->stats.dev_hold_10ms++;
+            if (dt > m->stats.dev_hold_longest) m->stats.dev_hold_longest = dt, m->stats.dev_hold_longest_by = m->dev_hold_by;
+        }
+        m->dev_hold_t0 = 0;
+        m->dev_hold_by = NULL;
+        if (hv_self && hv_self->pc_state) __atomic_store_n(&hv_self->pc_state->dev_state, 0, __ATOMIC_RELAXED);
+    }
     pthread_mutex_unlock(&m->dev_mu);
 }
 
@@ -265,6 +358,7 @@ void hv_cpu_sync(HvCpu *self, HvCpu *target, uint64_t seq) {
             mach_msg_type_number_t cnt = THREAD_BASIC_INFO_COUNT;
             int on = !t->thread || (thread_info(t->thread, THREAD_BASIC_INFO, (thread_info_t)&ti, &cnt) == KERN_SUCCESS && ti.run_state == TH_STATE_RUNNING);
             mm->stats.sync_phase[on ? __atomic_load_n(&t->phase, __ATOMIC_RELAXED) % 5 : 5]++;
+            mm->stats.sync_dev[__atomic_load_n(&t->dev_state, __ATOMIC_RELAXED) % 3]++;
         }
         if (!__atomic_load_n(&t->tlb_live, __ATOMIC_SEQ_CST)) break; /* parked: it does the work before it runs again */
         if (self) hv_cpu_process_requests(self);
@@ -290,6 +384,9 @@ void hv_cpu_sync(HvCpu *self, HvCpu *target, uint64_t seq) {
         mm->stats.sync_ticks += dt;
         mm->stats.sync_len[b]++;
         mm->stats.sync_len_ticks[b] += dt;
+        if (dt > mm->stats.sync_longest)
+            mm->stats.sync_longest = dt, mm->stats.sync_longest_phase = __atomic_load_n(&t->phase, __ATOMIC_RELAXED) % 5,
+            mm->stats.sync_longest_dev = __atomic_load_n(&t->dev_state, __ATOMIC_RELAXED) % 3;
     }
 }
 
@@ -376,11 +473,20 @@ void hv_machine_free(HvMachine *m) {
     for (int i = 0; i < m->nram; i++) {
         free(m->ram[i].code_pages);
         free(m->ram[i].page_gen);
+        free(m->ram[i].code_mask);
+        free(m->ram[i].xlating);
+        free(m->ram[i].code_quiet);
         free(m->ram[i].whint);
         free(m->ram[i].ijc_va);
         free(m->ram[i].xhead);
     }
     free(m->blocks);
+    free(m->chunk_len);
+    free(m->chunk_seg);
+    free(m->chunk_next);
+    free(m->hash);
+    free(m->hash_seen);
+    for (int i = 0; i < HV_JIT_MAX_SEGS; i++) free(m->seg_slots[i]);
     for (int i = 0; i < HV_MAX_CPUS; i++) {
         /* hv_run keeps a thread send right for statistics; CPU workers have ended. */
         if (m->percpu[i].thread) mach_port_deallocate(mach_task_self(), m->percpu[i].thread);
@@ -404,6 +510,11 @@ void hv_machine_free(HvMachine *m) {
     free(m->slot_xa);
     free(m->slot_xpa);
     free(m->slot_xnext);
+    free(m->slot_xprev);
+    free(m->slot_tseg);
+    free(m->slot_tprev);
+    free(m->slot_tnext);
+    free(m->slot_free);
     if (m->locks_initialized) {
         pthread_mutex_destroy(&m->big_mu);
         pthread_cond_destroy(&m->big_cv);
@@ -433,7 +544,10 @@ int hv_machine_add_ram(HvMachine *m, uint64_t pa, uint64_t size, void *host, int
     r->whint = calloc(pages * HV_MAX_CPUS, sizeof *r->whint);
     r->ijc_va = calloc(pages, sizeof *r->ijc_va);
     r->xhead = calloc(pages, sizeof *r->xhead);
-    return r->code_pages && r->page_gen && r->whint && r->ijc_va && r->xhead ? 0 : -1;
+    r->code_mask = calloc(pages, sizeof *r->code_mask);
+    r->xlating = calloc(pages, sizeof *r->xlating);
+    r->code_quiet = calloc(pages, sizeof *r->code_quiet);
+    return r->code_pages && r->page_gen && r->whint && r->ijc_va && r->xhead && r->code_mask && r->xlating && r->code_quiet ? 0 : -1;
 }
 
 int hv_machine_add_mmio(HvMachine *m, uint64_t pa, uint64_t size, void *opaque,
@@ -452,6 +566,47 @@ HvRam *hv_ram_lookup(HvMachine *m, uint64_t pa) {
     return NULL;
 }
 
+void hv_reset_block_chunks(HvMachine *m) {
+    for (uint32_t c = 0; c < m->nblock_chunks; c++) {
+        m->chunk_len[c] = 0;
+        m->chunk_seg[c] = 0;
+        m->chunk_next[c] = c + 1u < m->nblock_chunks ? c + 1u : ~0u;
+    }
+    m->free_chunk_head = m->nblock_chunks ? 0u : ~0u;
+    for (int i = 0; i < HV_JIT_MAX_SEGS; i++) m->seg_chunk_head[i] = m->seg_chunk_tail[i] = ~0u;
+}
+
+HvBlock *hv_block_at(HvMachine *m, const uint32_t *pc) {
+    /* Blocks are placed into fixed chunks per JIT segment: scan only the segment containing pc. */
+    if (!m->nblocks || !pc || pc < m->jit.base) return NULL;
+    uint32_t seg = hv_jit_seg_of(m, pc);
+    HvBlock *best = NULL;
+    for (uint32_t c = m->seg_chunk_head[seg]; c != ~0u && c < m->nblock_chunks; c = m->chunk_next[c]) {
+        uint32_t len = m->chunk_len[c];
+        if (!len) continue;
+        if (len > m->block_chunk) len = m->block_chunk;
+        HvBlock *arr = &m->blocks[(size_t)c * m->block_chunk];
+        if (arr[0].code && arr[0].code > pc && (size_t)(arr[0].code - pc) > (1u << 18)) continue;
+        uint32_t lo = 0, hi = len - 1u;
+        while (lo < hi) {
+            uint32_t mid = (lo + hi + 1u) / 2u;
+            if (arr[mid].code && arr[mid].code <= pc) lo = mid;
+            else hi = mid - 1u;
+        }
+        if (arr[lo].code && arr[lo].code <= pc && (!best || arr[lo].code > best->code)) best = &arr[lo];
+    }
+    return best;
+}
+
+#ifdef HV_DBG_RING
+HvDbgEvent hv_dbg_ring[4096];
+_Atomic uint32_t hv_dbg_at;
+void hv_dbg(const char *what, uint64_t a, uint64_t b, uint64_t c) {
+    uint32_t i = atomic_fetch_add(&hv_dbg_at, 1) & 4095;
+    hv_dbg_ring[i] = (HvDbgEvent){mach_absolute_time(), what, a, b, c, hv_self ? (int)hv_self->index : -1};
+}
+#endif
+
 uint32_t *hv_smc_counts;
 uint64_t *hv_smc_last;
 uint64_t hv_smc_pages, hv_smc_cpu, hv_smc_dma;
@@ -460,12 +615,21 @@ void hv_invalidate_code(HvMachine *m, uint64_t pa) {
     HvRam *r = hv_ram_lookup(m, pa);
     if (!r) return;
     uint64_t pg = (pa - r->pa) >> HV_TLB_PAGE_BITS;
-    if (!r->code_pages[pg]) return;
+    if (!__atomic_load_n(&r->code_pages[pg], __ATOMIC_SEQ_CST)) return;
     /* Blocks remember the generation they were made under; a stale one is
        retranslated the next time it is looked up. The block running now may
        finish with the old code, as it would with a real instruction pipeline. */
-    r->code_pages[pg] = 0;
+    /* The parts noted as code go first: a block that notes its part after this was made under the new generation
+       (it read the generation before its code), or is stale already. */
+    HV_DBG("invalidate: start, gen", r->page_gen[pg], r->code_mask[pg], r->xlating[pg]);
+    __atomic_store_n(&r->code_mask[pg], 0, __ATOMIC_SEQ_CST);
+    r->code_quiet[pg] = 0;
+    /* In this order for every other CPU too, so not a plain store: on arm64 a plain store can become visible after
+       the generation's (seen on real cores in tests/test_revive.c: a CPU read the new generation, then the old 1
+       here, so did not set it again, and the page was left with a current block and writes that nobody checked). */
+    __atomic_store_n(&r->code_pages[pg], 0, __ATOMIC_SEQ_CST);
     __atomic_add_fetch(&r->page_gen[pg], 1, __ATOMIC_SEQ_CST);
+    HV_DBG("invalidate: gen now", r->page_gen[pg], 0, 0);
     m->stats.flush_smc++;
     if (hv_smc_counts && pg < hv_smc_pages) {
         hv_smc_counts[pg]++;
@@ -478,22 +642,43 @@ void hv_invalidate_code(HvMachine *m, uint64_t pa) {
        (whose next chain finds the new translation). Under the translation lock,
        as chaining them is: one that saw the old generation is done by now. */
     pthread_mutex_lock(&m->tr_mu);
+    hv_tr_held(m, HV_TR_INVALIDATE);
+    uint32_t *words[256];
+    size_t nwords = 0;
     for (uint32_t k = r->xhead[pg]; k;) {
         uint32_t idx = k - 1;
         k = m->slot_xnext[idx];
         m->slot_xnext[idx] = 0;
+        m->slot_xprev[idx] = 0;
         m->slot_xpa[idx] = 0;
-        __atomic_store_n(&m->slots[idx], 0, __ATOMIC_RELEASE);
-        uint32_t *site = m->slot_site[idx];
+        if (m->slot_tseg[idx]) hv_slot_tlist_unlink(m, idx);
+        __atomic_store_n(HV_SLOT(m, idx), 0, __ATOMIC_RELEASE);
+        uint32_t *site = hv_slot_dec(m, m->slot_site[idx]);
         if (site) {
-            uint32_t insn = 0x14000000u | (uint32_t)((m->slot_stub[idx] - site) & 0x3ffffff); /* back to its stub */
+            uint32_t insn = 0x14000000u | (uint32_t)((hv_slot_dec(m, m->slot_stub[idx]) - site) & 0x3ffffff); /* back to its stub */
             hv_jit_write(&m->jit, site, &insn, 4);
-            hv_jit_finish(&m->jit, site, 1);
+            if (!hv_knob[HV_K_REVIVE]) hv_jit_finish(&m->jit, site, 1);
+            else {
+                /* HV_REVIVE lists the page's own exits here too (hundreds a page): one instruction-cache pass for
+                   them all, and the conditional branch chain() pointed at the block goes back to the exit's B. */
+                if (nwords + 2 > sizeof words / sizeof *words) hv_jit_finish_words(&m->jit, words, nwords), nwords = 0;
+                words[nwords++] = site;
+                uint32_t *cond = m->slot_xa[idx] ? NULL : hv_slot_dec(m, m->slot_cond[idx]);
+                if (cond) {
+                    insn = *cond;
+                    if (hv_branch_retarget(&insn, site - cond)) {
+                        hv_jit_write(&m->jit, cond, &insn, 4);
+                        words[nwords++] = cond;
+                    }
+                }
+                if (!m->slot_xa[idx]) m->stats.revive_unchained++;
+            }
         }
         m->nxchained--;
     }
+    if (nwords) hv_jit_finish_words(&m->jit, words, nwords);
     r->xhead[pg] = 0;
-    pthread_mutex_unlock(&m->tr_mu);
+    hv_tr_unlock(m);
     /* The indirect-branch cache may lead into the stale blocks: drop those entries (or, without HV_IJC_PAGES, the
        whole cache), here at once and on the other CPUs before they next leave a block (their cache lookups and
        chained exits check exit_req first). Which entries: the page's blocks were cached under one VA page (ijc_va,
@@ -527,6 +712,45 @@ void hv_invalidate_code(HvMachine *m, uint64_t pa) {
     hv_machine_kick_all(m);
 }
 
+/* HV_SMC_FINE. A guest write of len bytes at pa, inside one page that has translated code: must the page's blocks
+   go? Only when the write lands on instructions a block was made from, or while one is being made from the page.
+
+   A JIT in the guest (JavaScriptCore, V8) keeps writing new functions into pages whose older functions are running,
+   and each such write used to drop every block of the 16 KB page, send every CPU out of its chain and take the
+   translation lock: on the phone (2026-11-20, macOS 27.2 with a Node program at work) 530 times a second, with
+   1.5 million stale blocks in the hash and 40% of a CPU waiting for that lock.
+
+   Each page has a 64-bit mask, one bit per 256 bytes, set where a block's instructions lie (lookup in dispatch.c
+   sets it after translating, having counted itself in xlating before it read the code), cleared when the page's
+   blocks are dropped. The write is checked here both before it is made and after: a block made from bytes this
+   write changed either had its bits set by the second check, or was still counted in xlating then. A page that
+   stays protected has its writes take this slow path, so after hv_knob[HV_K_SMCFINE] of them without a drop the
+   page is dropped anyway and takes writes inline again until code on it next runs.
+
+   Returns 1 when the blocks were dropped. `after`: the write has been made. */
+int hv_code_written(HvMachine *m, HvRam *r, uint64_t pa, uint64_t len, int after) {
+    uint64_t off = pa - r->pa, pg = off >> HV_TLB_PAGE_BITS;
+    HV_DBG(after ? "written: after, code_pages mask xlating" : "written: before, code_pages mask xlating", r->code_pages[pg], r->code_mask[pg], r->xlating[pg]);
+    if (!__atomic_load_n(&r->code_pages[pg], __ATOMIC_SEQ_CST)) return 0;
+    int budget = hv_knob[HV_K_SMCFINE];
+    if (budget > 0) {
+        uint64_t bits = hv_code_bits(off & ((1ull << HV_TLB_PAGE_BITS) - 1), len);
+        /* The count first, then the mask: a translation notes its part of the page and only then stops being
+           counted, so read the other way round it could do both between the two reads and be missed. */
+        int making = __atomic_load_n(&r->xlating[pg], __ATOMIC_SEQ_CST) != 0;
+        if (!(__atomic_load_n(&r->code_mask[pg], __ATOMIC_SEQ_CST) & bits) && !making) {
+            if (after) return 0;
+            if (++r->code_quiet[pg] < budget) {
+                m->stats.smc_kept++;
+                return 0;
+            }
+            m->stats.smc_quiet++;
+        }
+    }
+    hv_invalidate_code(m, r->pa + (pg << HV_TLB_PAGE_BITS));
+    return 1;
+}
+
 void hv_dma_written(HvMachine *m, uint64_t pa, uint64_t len) {
     HvRam *r = hv_ram_lookup(m, pa);
     if (!r || !len || pa + len - r->pa > r->size) return;
@@ -558,7 +782,7 @@ int hv_phys_read(HvMachine *m, uint64_t pa, void *buf, unsigned len) {
     }
     HvMmio *d = hv_mmio_lookup(m, pa);
     if (!d || len > 8) return -1;
-    if (!d->self_locked) hv_dev_lock(m);
+    if (!d->self_locked) hv_dev_lock_by(m, d->name);
     uint64_t v = d->read ? d->read(d->opaque, pa - d->pa, len) : 0;
     if (!d->self_locked) hv_dev_unlock(m);
     memcpy(buf, &v, len);
@@ -574,8 +798,16 @@ int hv_phys_write(HvMachine *m, uint64_t pa, const void *buf, unsigned len) {
         if (r->readonly) return 0; /* ROM: writes are ignored */
         uint64_t off = pa - r->pa;
         uint64_t first = off >> HV_TLB_PAGE_BITS, last = (off + len - 1) >> HV_TLB_PAGE_BITS;
+        int code = 0; /* a write to a page with translated code: see hv_code_written */
         for (uint64_t pg = first; pg <= last; pg++)
-            if (r->code_pages[pg]) hv_invalidate_code(m, r->pa + (pg << HV_TLB_PAGE_BITS)); /* a write to code */
+            if (__atomic_load_n(&r->code_pages[pg], __ATOMIC_SEQ_CST)) {
+                uint64_t lo = pg == first ? off : pg << HV_TLB_PAGE_BITS, hi = pg == last ? off + len : (pg + 1) << HV_TLB_PAGE_BITS;
+                /* Checked again after the write whether the blocks were kept or dropped: once dropped, another CPU
+                   may translate the page's old bytes under the new generation before this write is made (seen in
+                   tests/test_revive.c: the writing CPU then ran the code it had just replaced). */
+                hv_code_written(m, r, r->pa + lo, hi - lo, 0);
+                code = 1;
+            }
         if (m->watch_pa && m->watch_pa - pa < len) {
             uint64_t v = 0;
             memcpy(&v, (const uint8_t *)buf + (m->watch_pa - pa), len - (m->watch_pa - pa) < 8 ? len - (m->watch_pa - pa) : 8);
@@ -584,6 +816,13 @@ int hv_phys_write(HvMachine *m, uint64_t pa, const void *buf, unsigned len) {
                     (unsigned long long)m->access_pc);
         }
         memcpy(r->host + off, buf, len);
+        HV_DBG("phys_write: stored at, checks", pa, code, 0);
+        if (code) __atomic_thread_fence(__ATOMIC_SEQ_CST); /* the write, then the count of translations: see lookup in dispatch.c */
+        if (code) /* was a block made from these bytes meanwhile? */
+            for (uint64_t pg = first; pg <= last; pg++) {
+                uint64_t lo = pg == first ? off : pg << HV_TLB_PAGE_BITS, hi = pg == last ? off + len : (pg + 1) << HV_TLB_PAGE_BITS;
+                hv_code_written(m, r, r->pa + lo, hi - lo, 1);
+            }
         return 0;
     }
     HvMmio *d = hv_mmio_lookup(m, pa);
@@ -593,7 +832,7 @@ int hv_phys_write(HvMachine *m, uint64_t pa, const void *buf, unsigned len) {
     if (m->log >= 3)
         fprintf(stderr, "mmio write %s+%llx size %u = %llx pc %llx\n", d->name, (unsigned long long)(pa - d->pa), len,
                 (unsigned long long)v, (unsigned long long)m->access_pc);
-    if (!d->self_locked) hv_dev_lock(m);
+    if (!d->self_locked) hv_dev_lock_by(m, d->name);
     if (d->write) d->write(d->opaque, pa - d->pa, v, len);
     if (!d->self_locked) hv_dev_unlock(m);
     return 0;
@@ -649,5 +888,6 @@ void hv_cpu_reset_index(HvCpu *cpu, HvMachine *m, uint32_t index) {
     /* Architectural reset value has the MMU and caches off; RES1 bits set. */
     cpu->sctlr_el1 = 0x30d00980; /* RES1 bits, and ITD and SED, which read as 1 without AArch32 at EL0 */
     cpu->nkernel_fills = HV_KERNEL_FILLS + 1; /* nothing is logged yet: make every entry invalid */
+    if (hv_window_attach(cpu) != 0) abort(); /* translated code already counts on it: hv_window_reserve first */
     hv_tlb_flush(cpu);
 }

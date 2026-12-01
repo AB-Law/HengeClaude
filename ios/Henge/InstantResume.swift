@@ -22,7 +22,7 @@ enum InstantResume {
         let build = info["CFBundleVersion"] as? String ?? "?"
         let commit = info["HengeBuildCommit"] as? String ?? "unstamped"
         let stamp = info["HengeBuildDate"] as? String ?? "?"
-        return "Henge \(version) (\(build)) \(commit) \(stamp) mac \(mac.id.uuidString) ram \(ramMB) cpus \(cpus) "
+        return "Foundry \(version) (\(build)) \(commit) \(stamp) mac \(mac.id.uuidString) ram \(ramMB) cpus \(cpus) "
             + "screen \(mac.screen.width)x\(mac.screen.height) retina \(mac.isRetina)"
     }
 
@@ -45,16 +45,28 @@ enum InstantResume {
     /// Henge stopped being active (the app switcher, a call, Control Center, going home): stop the Mac where it is
     /// while the GPU is still Henge's, so what only the GPU holds goes back into the Mac's memory.
     static func pause() {
-        guard enabled, henge_vm_state() == 1 else { return }
+        guard enabled, henge_vm_state() == 1, henge_vm_is_linux() == 0 else { return } /* a Linux machine runs on */
         queue.async {
             var buffer = [CChar](repeating: 0, count: 256)
             if henge_vm_pause(&buffer, buffer.count) != 0 { HengeLog.log("resume", "not paused: \(String(cString: buffer))") }
         }
     }
 
+    /// Henge is in the background and stays awake there (KeepAlive): the Mac waits, paused, until Henge is back,
+    /// using no CPU and no GPU (which is not Henge's in the background). With instant resume on, suspend() does
+    /// this and saves it too.
+    static func rest() {
+        guard !enabled, KeepAlive.enabled, henge_vm_state() == 1, henge_vm_is_linux() == 0 else { return } /* a Linux machine is not paused: see pause() */
+        queue.async {
+            var buffer = [CChar](repeating: 0, count: 256)
+            let rc = henge_vm_pause(&buffer, buffer.count)
+            HengeLog.log("keepalive", rc == 0 ? "the Mac waits, paused, while Henge is in the background" : "the Mac was not paused: \(String(cString: buffer))")
+        }
+    }
+
     /// Henge is in the background: write the paused Mac out, in case iOS closes Henge. It stays paused.
     static func suspend(_ mac: VirtualMac, ramMB: UInt64, cpus: Int) {
-        guard enabled, henge_vm_state() == 1 || henge_vm_state() == 4 else { return }
+        guard enabled, henge_vm_state() == 1 || henge_vm_state() == 4, henge_vm_is_linux() == 0 else { return }
         let path = file(for: mac).path, id = ident(for: mac, ramMB: ramMB, cpus: cpus)
         var task = UIBackgroundTaskIdentifier.invalid
         task = UIApplication.shared.beginBackgroundTask(withName: "Henge save") {

@@ -11,6 +11,8 @@ struct HengeApp: App {
         // Order matters: HengeLog takes over stderr, so the engine's and the JIT
         // allocator's first lines land in Documents/henge.log too.
         HengeLog.start()
+        PhonePointer.install() // before any view adds a pointer interaction
+        Desk.applyBars() // before the first tab bar is made
         HengeLog.log("boot", "address space: \(henge_largest_reservation_gb()) GB can be reserved in one piece")
         EngineTuning.apply()
         HengeLog.logFootprint("app-launch")
@@ -18,8 +20,10 @@ struct HengeApp: App {
         HengeLog.log("app", "increased memory limit: \(Entitlements.increasedMemory ? "yes" : "no"); extended addressing: \(Entitlements.extendedAddressing ? "yes" : "no"); limit \(Entitlements.memoryLimitAtLaunch >> 20) MB")
         // Without the guard, a brk no debugger answers kills the app instead of failing.
         JITBootstrap.installTrapGuard()
-        try? AVAudioSession.sharedInstance().setCategory(.playback, options: [.mixWithOthers])
+        Microphone.configureSession()
+        if Microphone.isOn { Microphone.requestPermission() }
         Machines.shared.collectImports()
+        DispatchQueue.main.async { KeepAlive.start() } // once the app is up: it watches the Mac and the installer
         // The display question: does this iOS have Apple's paravirtualized graphics at all?
         for path in ["/System/Library/Frameworks/ParavirtualizedGraphics.framework/ParavirtualizedGraphics",
                      "/System/Library/PrivateFrameworks/ParavirtualizedGraphics.framework/ParavirtualizedGraphics"] {
@@ -30,24 +34,45 @@ struct HengeApp: App {
     var body: some Scene {
         WindowGroup {
             RootView()
-                .onOpenURL { url in HengeLog.log("app", "opened with \(url.absoluteString)") } // henge:// back from LocalDevVPN
+                .onOpenURL { url in
+                    if let link = ChatLink(url) { // never log the key
+                        HengeLog.log("app", "opened with a chat key for \(link.host)")
+                        NotificationCenter.default.post(name: ChatLink.notice, object: nil, userInfo: ["link": link])
+                    } else {
+                        HengeLog.log("app", "opened with \(url.absoluteString)") // henge:// back from LocalDevVPN
+                    }
+                }
         }
     }
 }
 
 struct RootView: View {
-    enum Tab: Hashable { case macs, install, settings }
+    enum Tab: Hashable { case macs, claude, chat, dev, install, settings }
+    static let showDevKey = "henge.showDevTab"
 
     @ObservedObject private var machines = Machines.shared
     @ObservedObject private var jit = JITCoordinator.shared
     @Environment(\.scenePhase) private var scenePhase
     @State private var running: VirtualMac?
-    @State private var tab = Tab.macs
+    @State private var tab = Tab.claude
     @AppStorage(DeskAppearance.key) private var appearance = DeskAppearance.system
+    @AppStorage(RootView.showDevKey) private var showDevTab = true
+    @State private var chatLink: ChatLink?
 
     var body: some View {
         ZStack {
             TabView(selection: $tab) {
+                ClaudeTabView()
+                    .tabItem { Label("Claude", systemImage: "terminal") }
+                    .tag(Tab.claude)
+                ChatTabView()
+                    .tabItem { Label("Chat", systemImage: "bubble.left.and.bubble.right") }
+                    .tag(Tab.chat)
+                if showDevTab {
+                    DevModeView()
+                        .tabItem { Label("Dev", systemImage: "hammer") }
+                        .tag(Tab.dev)
+                }
                 HomeView(running: $running, tab: $tab)
                     .tabItem { Label("Macs", systemImage: "macwindow") }
                     .tag(Tab.macs)
@@ -90,6 +115,16 @@ struct RootView: View {
             }
         }
         .onChange(of: jit.attachGeneration) { _ in JITBootstrap.prewarm() } // the built-in helper attached
+        .onChange(of: showDevTab) { on in if !on && tab == .dev { tab = .claude } }
+        .onReceive(NotificationCenter.default.publisher(for: ChatLink.notice)) { note in
+            chatLink = note.userInfo?["link"] as? ChatLink
+        }
+        .alert("Save this chat key?", isPresented: Binding(get: { chatLink != nil }, set: { if !$0 { chatLink = nil } }), presenting: chatLink) { link in
+            Button("Save") { link.save(); chatLink = nil; tab = .chat }
+            Button("Cancel", role: .cancel) { chatLink = nil }
+        } message: { link in
+            Text("Chat will use the server at \(link.host) with this key. Only save it if you just scanned your own PC's QR code.")
+        }
         .task { // testing only: HENGE_AUTOPILOT
             await Autopilot.run { mac in
                 // A session still on screen (its Mac stopped) is closed first: the same value again would start nothing.

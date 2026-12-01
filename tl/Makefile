@@ -8,7 +8,7 @@ LOADER = loader/tl_loader.c loader/tl_tlv.S loader/tl_bundle.m loader/tl_stubs.m
 
 TESTS = $(B)/hello $(B)/hello-opcodes $(B)/fnd $(B)/fnd-opcodes $(B)/swifty $(B)/cxx $(B)/FW.app/Contents/MacOS/fwapp
 
-DMG = dmg/udif.c dmg/volume.c dmg/hfsplus.c dmg/apfs.c dmg/appinfo.c
+DMG = dmg/udif.c dmg/volume.c dmg/hfsplus.c dmg/apfs.c dmg/appinfo.c dmg/archive.c
 
 all: $(B)/tlrun $(B)/tlrun-mini $(B)/tldmg $(B)/tlios $(TESTS)
 

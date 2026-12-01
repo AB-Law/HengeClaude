@@ -215,7 +215,7 @@ struct ModifierRow: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Desk.text)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Desk.raised, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .background(Desk.raised, in: Rectangle())
             }
             .accessibilityLabel("Hide keyboard")
         }
@@ -234,7 +234,7 @@ struct ModifierRow: View {
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(on ? Color.white : Desk.text)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(on ? Desk.accent : Desk.raised, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .background(on ? Desk.accent : Desk.raised, in: Rectangle())
         }
         .accessibilityLabel(name)
     }
@@ -251,7 +251,7 @@ private struct HeldKey: View {
             .font(.system(size: 13, weight: .semibold))
             .foregroundStyle(Desk.text)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(down ? Desk.accent : Desk.raised, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .background(down ? Desk.accent : Desk.raised, in: Rectangle())
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)

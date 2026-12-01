@@ -58,4 +58,9 @@ typedef struct TlAppInfo {
 /* path: an extracted .app folder, or a Mach-O file. 0, or -1. */
 int tl_app_info(const char *path, TlAppInfo *info, char *err, size_t errlen);
 
+/* Unpack a .zip archive, or a flat .pkg installer's payloads, into the folder dest (made if missing). Paths that
+   would leave dest are refused. The number of entries written, or -1 with a reason in err. (archive.c) */
+int tl_zip_unpack(const char *zip, const char *dest, char *err, size_t errlen);
+int tl_pkg_unpack(const char *pkg, const char *dest, char *err, size_t errlen);
+
 #endif

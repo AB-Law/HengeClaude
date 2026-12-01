@@ -492,7 +492,7 @@ struct MacKeyRow: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Desk.text)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Desk.raised, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .background(Desk.raised, in: Rectangle())
             }
             .accessibilityLabel("Hide keyboard")
         }
@@ -510,7 +510,7 @@ struct MacKeyRow: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Desk.text)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Desk.raised, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .background(Desk.raised, in: Rectangle())
         }
         .accessibilityLabel(label)
     }
@@ -525,7 +525,7 @@ struct MacKeyRow: View {
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(on ? Color.white : Desk.text)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(on ? Desk.accent : Desk.raised, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .background(on ? Desk.accent : Desk.raised, in: Rectangle())
         }
         .accessibilityLabel(name)
     }
@@ -620,7 +620,7 @@ struct MacMenuButton: UIViewRepresentable {
         c.image = UIImage(systemName: "menubar.rectangle", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium))
         c.baseForegroundColor = UIColor.white.withAlphaComponent(0.9)
         c.background.backgroundColor = UIColor.black.withAlphaComponent(0.45)
-        c.background.cornerRadius = 19
+        c.background.cornerRadius = 0
         c.contentInsets = .zero
         let b = UIButton(configuration: c)
         b.showsMenuAsPrimaryAction = true
@@ -701,19 +701,19 @@ struct MacAppScreen: View {
                 } label: {
                     Image(systemName: trackpad ? "cursorarrow" : "hand.point.up.left")
                         .font(.system(size: 15, weight: .medium)).foregroundStyle(.white.opacity(0.9))
-                        .frame(width: 38, height: 38).background(.black.opacity(0.45), in: Circle())
+                        .frame(width: 38, height: 38).background(.black.opacity(0.45), in: Rectangle())
                 }
                 MacMenuButton().frame(width: 38, height: 38)
                 Button { MacScreenHub.shared.view?.toggleKeyboard() } label: {
                     Image(systemName: "keyboard").font(.system(size: 15, weight: .medium)).foregroundStyle(.white.opacity(0.9))
-                        .frame(width: 38, height: 38).background(.black.opacity(0.45), in: Circle())
+                        .frame(width: 38, height: 38).background(.black.opacity(0.45), in: Rectangle())
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing).padding(14)
             if !started || !status.isEmpty {
                 Text(status).font(.system(size: 13, weight: .medium)).foregroundStyle(.white.opacity(0.85))
                     .padding(.horizontal, 12).padding(.vertical, 8)
-                    .background(.black.opacity(0.55), in: Capsule()).padding(16)
+                    .background(.black.opacity(0.55), in: Rectangle()).padding(16)
             }
         }
         .statusBarHidden()

@@ -4,6 +4,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <ftw.h>
 #include <libkern/OSByteOrder.h>
 #include <mach-o/fat.h>
 #include <mach-o/loader.h>
@@ -13,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/types.h>
 #include <unistd.h>
 
 #include "henge-ios-jit.h"
@@ -80,6 +82,119 @@ int henge_tl_import_dmg(const char *dmg, const char *dir, char *err, size_t errl
     if (!copied && count) return -1;
     if (!count) snprintf(err, errlen, "The disk image holds no app or program at its top level.");
     return copied;
+}
+
+/* ---- .zip and .pkg: unpacked into a hidden folder beside the apps, what is worth keeping moved out, the rest removed ---- */
+static int rm_one(const char *path, const struct stat *st, int flag, struct FTW *ftw) {
+    (void)st, (void)flag, (void)ftw;
+    remove(path);
+    return 0;
+}
+static void rm_tree(const char *path) { nftw(path, rm_one, 16, FTW_DEPTH | FTW_PHYS); }
+
+typedef struct Found {
+    char **paths;
+    int count;
+    char **nested; /* a .dmg or .pkg inside, for when nothing else is found */
+    int nested_count;
+} Found;
+
+static void found_add(char ***list, int *count, const char *path) {
+    char **more = realloc(*list, sizeof **list * (size_t)(*count + 1));
+    if (!more) return;
+    *list = more;
+    if (((*list)[*count] = strdup(path))) (*count)++;
+}
+
+static int ends_with(const char *name, const char *ext) {
+    size_t n = strlen(name), e = strlen(ext);
+    return n > e && !strcasecmp(name + n - e, ext);
+}
+
+/* zip: lone programs only near the top; pkg: programs only in bin folders (a package installs many helpers). */
+static void gather(const char *path, int depth, int pkg, int in_bin, Found *found) {
+    if (depth > 32) return;
+    DIR *d = opendir(path);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        const char *name = e->d_name;
+        if (name[0] == '.' || !strcmp(name, "__MACOSX")) continue;
+        char full[4096];
+        if (snprintf(full, sizeof full, "%s/%s", path, name) >= (int)sizeof full) continue;
+        struct stat st;
+        if (lstat(full, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            if (ends_with(name, ".app")) found_add(&found->paths, &found->count, full);
+            else gather(full, depth + 1, pkg, !strcmp(name, "bin") || !strcmp(name, "sbin"), found);
+        } else if (S_ISREG(st.st_mode)) {
+            if (depth <= 1 && (ends_with(name, ".dmg") || ends_with(name, ".pkg")))
+                found_add(&found->nested, &found->nested_count, full);
+            else if (st.st_size >= 4 && (pkg ? in_bin : depth <= 1)) {
+                int fd = open(full, O_RDONLY | O_NOFOLLOW);
+                uint32_t magic = 0;
+                if (fd >= 0) {
+                    if (read(fd, &magic, 4) == 4 && is_macho(magic)) found_add(&found->paths, &found->count, full);
+                    close(fd);
+                }
+            }
+        }
+    }
+    closedir(d);
+}
+
+static int import_unpacked(const char *archive, const char *dir, int pkg, char *err, size_t errlen) {
+    char tmp[2048];
+    if (snprintf(tmp, sizeof tmp, "%s/.import-XXXXXX", dir) >= (int)sizeof tmp || !mkdtemp(tmp)) {
+        snprintf(err, errlen, "Could not make a folder to unpack into: %s", strerror(errno));
+        return -1;
+    }
+    int n = pkg ? tl_pkg_unpack(archive, tmp, err, errlen) : tl_zip_unpack(archive, tmp, err, errlen);
+    if (n < 0) {
+        rm_tree(tmp);
+        return -1;
+    }
+    Found found = {0};
+    gather(tmp, 0, pkg, 0, &found);
+    int copied = 0;
+    for (int i = 0; i < found.count; i++) {
+        const char *base = strrchr(found.paths[i], '/') + 1;
+        char to[4096];
+        snprintf(to, sizeof to, "%s/%s", dir, base);
+        struct stat st;
+        if (lstat(to, &st) == 0) rm_tree(to);
+        if (rename(found.paths[i], to) == 0) copied++;
+        else snprintf(err, errlen, "Could not move %s into place: %s", base, strerror(errno));
+    }
+    /* Nothing found but a disk image or package inside (as a .zip of a .dmg often is): import that. */
+    if (!found.count) {
+        for (int i = 0; i < found.nested_count; i++) {
+            char why[512] = "";
+            int got = ends_with(found.nested[i], ".dmg") ? henge_tl_import_dmg(found.nested[i], dir, why, sizeof why)
+                                                         : import_unpacked(found.nested[i], dir, 1, why, sizeof why);
+            if (got > 0) copied += got;
+            else if (why[0]) snprintf(err, errlen, "%s", why);
+        }
+    }
+    for (int i = 0; i < found.count; i++) free(found.paths[i]);
+    for (int i = 0; i < found.nested_count; i++) free(found.nested[i]);
+    free(found.paths), free(found.nested);
+    rm_tree(tmp);
+    if (!copied && (found.count || found.nested_count)) {
+        if (!err[0]) snprintf(err, errlen, "Nothing in it could be imported.");
+        return -1;
+    }
+    if (!copied) snprintf(err, errlen, pkg ? "The package installs no app or command-line program." : "The archive holds no app or program.");
+    return copied;
+}
+
+int henge_tl_import_zip(const char *zip, const char *dir, char *err, size_t errlen) {
+    if (errlen) err[0] = 0;
+    return import_unpacked(zip, dir, 0, err, errlen);
+}
+int henge_tl_import_pkg(const char *pkg, const char *dir, char *err, size_t errlen) {
+    if (errlen) err[0] = 0;
+    return import_unpacked(pkg, dir, 1, err, errlen);
 }
 
 /* The arm64 slice's load commands: which libraries it links and what platform it was built for. */

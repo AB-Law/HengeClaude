@@ -200,6 +200,21 @@ static void test_bdif(HvDisk *root, HvDisk *aux) {
         check(which ? "bdif aux data" : "bdif root data", memcmp(ram(data), want, 1024), 0);
     }
 
+    /* macOS 27.2's restore iBSS writes the vPMU SRAM header to aux sector 32768 and panics
+       (70b7ca7d373f8bb:144) if the write fails. The write lands past the aux file's 16 KB header. */
+    static const uint8_t vpmu[10] = {0x55, 0x4d, 0x50, 0x76, 1, 0, 0, 0, 4, 0};
+    memset(ram(data), 0, 512);
+    memcpy(ram(data), vpmu, sizeof vpmu);
+    a = data; l = 512; f = 0x00010001; memcpy(r + 16, &a, 8); memcpy(r + 24, &l, 4); memcpy(r + 28, &f, 4);
+    memcpy(ram(req), r, 48);
+    ram(ret)[0] = 0xee;
+    wr64(VMAPPLE_BDOOR + 0x10000 + 0x408, req);
+    uint8_t got[sizeof vpmu] = {0};
+    check("bdif aux write ok", ram(ret)[0], 0);
+    check("bdif aux write lands after the file header", pread(aux->fd, got, sizeof got, 16384 + 3 * 512), (ssize_t)sizeof got);
+    check("bdif aux write data", memcmp(got, vpmu, sizeof vpmu), 0);
+    f = 0x00030001; memcpy(r + 28, &f, 4);
+
     /* The 27.3 upgrade firmware reads this asset in one request. */
     const uint32_t large_length = 285216768;
     const uint64_t disk_offset = 4ull << 20;
@@ -367,6 +382,32 @@ static void test_virtio_blk(HvDisk *aux) {
     hv_virtio_blk_drain(board.aux_blk); /* requests complete on the worker thread */
     check("unknown request UNSUPP", ram(status)[0], 2);
     check("four requests used", used_idx(ring), 4);
+
+    /* Discard: DumpPanic clears the aux panic store with DKIOCUNMAP, and the
+       range must then read as zeros or the old panic is reported every boot. */
+    wr32(bar + 0x00, 0);
+    check("aux offers DISCARD and WRITE_ZEROES", rd32(bar + 0x04) & (3u << 13), 3u << 13);
+    check("max_discard_seg", rd32(bar + 0x2000 + 40), 32);
+    h[0] = 11;
+    h[2] = 0;
+    memcpy(ram(hdr), h, 16);
+    uint32_t range[4] = {9, 0, 1, 0}; /* sector 9 (low, high), 1 sector, no flags */
+    memcpy(ram(data), range, 16);
+    put_desc(ring, 8, hdr, 16, 1, 9);
+    put_desc(ring, 9, data, 16, 1, 10);
+    put_desc(ring, 10, status, 1, 2, 0);
+    offer(ring, 8);
+    wr16(bar + 0x3000, 0);
+    hv_virtio_blk_drain(board.aux_blk);
+    check("discard UNSUPP unless negotiated", ram(status)[0], 2);
+    board.aux_blk->vio.driver_features |= 3ull << 13;
+    offer(ring, 8);
+    wr16(bar + 0x3000, 0);
+    hv_virtio_blk_drain(board.aux_blk);
+    static const uint8_t zero[512];
+    hv_disk_read(aux, 9 * 512, back, 512);
+    check("discard status", ram(status)[0], 0);
+    check("discarded sector reads as zeros", memcmp(back, zero, 512), 0);
     rd8(bar + 0x1000);
 }
 

@@ -42,7 +42,7 @@ struct HomeView: View {
                 .deskColumn()
             }
             .background(Desk.page)
-            .navigationTitle("Henge")
+            .navigationTitle("Foundry")
             .navigationDestination(for: VirtualMac.self) { MacSettingsView(mac: $0) }
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
@@ -94,7 +94,7 @@ struct HomeView: View {
                 .foregroundStyle(Desk.accentLight)
                 .frame(maxWidth: .infinity)
                 .frame(height: 190)
-                .background(Desk.raised.opacity(0.5), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .background(Desk.raised.opacity(0.5), in: Rectangle())
             Text("No Mac yet").font(.system(size: 24, weight: .bold))
             Text("Install macOS on this \(Device.name), or bring in a Mac made on a computer.")
                 .font(.system(size: 15)).foregroundStyle(Desk.dim).multilineTextAlignment(.center)
@@ -175,7 +175,7 @@ private struct MacHero: View {
                             .foregroundStyle(jitReady ? Desk.good : Desk.warn)
                             .padding(.horizontal, 11)
                             .padding(.vertical, 5)
-                            .background((jitReady ? Desk.good : Desk.warn).opacity(0.13), in: Capsule())
+                            .background((jitReady ? Desk.good : Desk.warn).opacity(0.13), in: Rectangle())
                         Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Desk.faint)
                     }
                     .padding(.top, 15)
@@ -227,8 +227,8 @@ private struct MacHero: View {
             }
         }
         .aspectRatio(mac.aspect, contentMode: .fit)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Desk.hairline, lineWidth: 0.5))
+        .clipShape(Rectangle())
+        .overlay(Rectangle().stroke(Desk.hairline, lineWidth: 0.5))
         .accessibilityHidden(true)
     }
 }

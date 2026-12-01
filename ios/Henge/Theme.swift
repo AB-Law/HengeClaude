@@ -5,19 +5,39 @@ import UIKit
 /// A Mac's screen is the only colourful thing here. Dark, or light (Settings › Appearance);
 /// a running Mac's session is always dark.
 enum Desk {
-    static let page = tone(light: (242, 243, 247), dark: (11, 12, 16))
-    static let card = tone(light: (255, 255, 255), dark: (22, 24, 31))
-    static let raised = tone(light: (228, 230, 236), dark: (35, 38, 47))
-    static let text = tone(light: (17, 19, 24), dark: (242, 243, 247))
-    static let dim = tone(light: (92, 97, 112), dark: (144, 149, 164))
-    static let faint = tone(light: (138, 143, 157), dark: (106, 111, 126))
-    static let accent = Color(red: 46 / 255, green: 107 / 255, blue: 1)
-    /// Blue for tints and text: lighter on the dark page, deeper on the light one.
-    static let accentLight = tone(light: (31, 91, 235), dark: (91, 141, 255))
+    // Dark is pure black (OLED) with bright text and a coral accent, matching the terminal.
+    static let page = tone(light: (242, 243, 247), dark: (0, 0, 0))
+    static let card = tone(light: (255, 255, 255), dark: (16, 16, 16))
+    static let raised = tone(light: (228, 230, 236), dark: (34, 34, 34))
+    static let text = tone(light: (17, 19, 24), dark: (255, 255, 255))
+    static let dim = tone(light: (92, 97, 112), dark: (184, 184, 184))
+    static let faint = tone(light: (138, 143, 157), dark: (130, 130, 130))
+    static let accent = Color(red: 214 / 255, green: 104 / 255, blue: 72 / 255)
+    /// Coral for tints and text: lighter on the black page, deeper on the light one.
+    static let accentLight = tone(light: (190, 84, 52), dark: (255, 140, 102))
     static let good = tone(light: (20, 145, 90), dark: (57, 217, 138))
     static let warn = tone(light: (184, 119, 0), dark: (255, 188, 46))
     static let bad = tone(light: (210, 56, 43), dark: (255, 122, 112))
-    static let hairline = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.1) : UIColor(white: 0, alpha: 0.1) })
+    static let hairline = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.18) : UIColor(white: 0, alpha: 0.1) })
+
+    /// Solid black tab bar and title bar in dark, so nothing grey shows over the OLED page.
+    static func applyBars() {
+        let bg = UIColor { $0.userInterfaceStyle == .dark ? .black : UIColor(red: 242 / 255, green: 243 / 255, blue: 247 / 255, alpha: 1) }
+        let line = UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.18) : UIColor(white: 0, alpha: 0.1) }
+        let tab = UITabBarAppearance()
+        tab.configureWithOpaqueBackground()
+        tab.backgroundColor = bg
+        tab.shadowColor = line
+        UITabBar.appearance().standardAppearance = tab
+        UITabBar.appearance().scrollEdgeAppearance = tab
+        let nav = UINavigationBarAppearance()
+        nav.configureWithOpaqueBackground()
+        nav.backgroundColor = bg
+        nav.shadowColor = .clear
+        UINavigationBar.appearance().standardAppearance = nav
+        UINavigationBar.appearance().scrollEdgeAppearance = nav
+        UINavigationBar.appearance().compactAppearance = nav
+    }
 
     private static func tone(light: (Int, Int, Int), dark: (Int, Int, Int)) -> Color {
         func ui(_ c: (Int, Int, Int)) -> UIColor {
@@ -32,17 +52,19 @@ enum Desk {
 enum DeskAppearance: String, CaseIterable, Identifiable {
     case system, light, dark
     static let key = "appearance"
+    /// Black is the default; the old "dark" choice is the same thing, so it isn't listed twice.
+    static var allCases: [DeskAppearance] { [.system, .light] }
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .system: return "System"
+        case .system: return "Black"
         case .light: return "Light"
-        case .dark: return "Dark"
+        case .dark: return "Black"
         }
     }
     var style: UIUserInterfaceStyle {
         switch self {
-        case .system: return .unspecified
+        case .system: return .dark
         case .light: return .light
         case .dark: return .dark
         }
@@ -93,8 +115,8 @@ extension View {
 
     /// A card on the page.
     func deskCard(radius: CGFloat = 22) -> some View {
-        background(Desk.card, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).stroke(Desk.hairline, lineWidth: 0.5))
+        background(Desk.card, in: Rectangle())
+            .overlay(Rectangle().stroke(Desk.hairline, lineWidth: 0.5))
     }
 }
 
@@ -107,7 +129,7 @@ struct DeskButtonStyle: ButtonStyle {
             .foregroundStyle(enabled ? Color.white : Desk.dim)
             .frame(maxWidth: .infinity)
             .frame(height: 58)
-            .background(enabled ? Desk.accent : Desk.raised, in: Capsule())
+            .background(enabled ? Desk.accent : Desk.raised, in: Rectangle())
             .opacity(configuration.isPressed ? 0.85 : 1)
             .scaleEffect(configuration.isPressed ? 0.985 : 1)
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
@@ -136,8 +158,8 @@ struct DeskBar: View {
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
-                Capsule().fill(Desk.raised)
-                Capsule().fill(Desk.accent).frame(width: max(height, geo.size.width * min(max(fraction, 0), 1)))
+                Rectangle().fill(Desk.raised)
+                Rectangle().fill(Desk.accent).frame(width: max(height, geo.size.width * min(max(fraction, 0), 1)))
             }
         }
         .frame(height: height)
@@ -199,8 +221,8 @@ enum Theme {
 extension View {
     /// high: a card raised above the others (a result, an outcome).
     func hengeCard(high: Bool = false) -> some View {
-        background(high ? Desk.raised : Desk.card, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(Desk.hairline, lineWidth: 1))
+        background(high ? Desk.raised : Desk.card, in: Rectangle())
+            .overlay(Rectangle().stroke(Desk.hairline, lineWidth: 1))
     }
 }
 
@@ -214,7 +236,7 @@ struct PrimaryButtonStyle: ButtonStyle {
             .foregroundStyle(enabled ? Color.white : Desk.dim)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 15)
-            .background(enabled ? Desk.accent : Desk.raised, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+            .background(enabled ? Desk.accent : Desk.raised, in: Rectangle())
             .opacity(configuration.isPressed ? 0.85 : 1)
             .scaleEffect(configuration.isPressed ? 0.985 : 1)
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
