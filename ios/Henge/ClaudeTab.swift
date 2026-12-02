@@ -38,6 +38,7 @@ struct ClaudeTabView: View {
     @ObservedObject private var store = MacAppsStore.shared
     @ObservedObject private var session = TerminalSession.shared
     @ObservedObject private var jit = JITCoordinator.shared
+    @ObservedObject private var opener = TerminalOpener.shared
     @State private var showTerminal = false
     @State private var jitReady = JITBootstrap.ready
     @AppStorage("terminal.arguments") private var arguments = ""
@@ -120,6 +121,8 @@ struct ClaudeTabView: View {
                     header
                     status
                     if !jitReady { jitWarning }
+                    BuiltCard()
+                    PrototypeCard()
                     if let app = claude {
                         VStack(spacing: 10) {
                             Button {
@@ -173,6 +176,14 @@ struct ClaudeTabView: View {
             .navigationBarTitleDisplayMode(.inline)
         }
         .onAppear { store.reload() }
+        .onReceive(opener.$asked) { asked in
+            guard asked else { return }
+            // A moment for this tab to come to the front.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                if claude != nil { showTerminal = true }
+                opener.asked = false
+            }
+        }
         .task {
             while !Task.isCancelled { // JIT can turn on (or be lost) while this tab is open
                 jitReady = JITBootstrap.ready

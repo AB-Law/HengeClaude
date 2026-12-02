@@ -102,3 +102,100 @@
 - File picker's Open button did nothing in 101.205 (SwiftUI .fileImporter; several in one screen conflict).
   Attachments.swift now uses UIKit DocPicker: UIDocumentPickerViewController(asCopy: true) shown from the top screen.
   Picker tmp copies are deleted after copying into Projects/Attachments. Verified by user 2026-11-30.
+
+## 101.210 (2026-12-02): a tool's bad memory access ends the tool, not the app
+- Phases A to D of the fix plan are 101.210 to 101.213: a 101.209 IPA was already released.
+- tl/loader/tl_tool.h: tool threads' exception port now also takes EXC_BAD_ACCESS and EXC_ARITHMETIC. tool_faulted ends only that run: exit 139 (SIGSEGV), 138 (SIGBUS), 136 (SIGFPE), "terminated: ..." and "faulted at:" in henge.log. It drops its own fault port first, so a fault while handling one goes to the signal handlers as before; the loader's alias and in-place probes are left to their signals.
+- Knob: HENGE_TOOL_FAULTS=0 restores the old behaviour (HENGE_TOOL_TRAPS=0 turns off both). Settings > Engine options, then quit and reopen Foundry.
+- Limits: a fault while holding a system lock can still hang the app later; a stack overflow still takes the old path.
+- Mac: test-tl-throw 0 failures (new fault cases, tests/tl/segv.c); with HENGE_TOOL_FAULTS=0 the test process dies with 139 at the first fault. The loader tests needed stand-ins for two Swift symbols to link at all. test_tl_glue: exit3 passes; the main run has 4 failures before and after, because tl/Makefile cannot link build/tlrun, so there is no test disk image. The arithmetic case is not tested.
+- Phone test: compile tests/tl/segv.c with clang in the terminal, run it three times (expect "terminated: ... memory ..." and exit 139, Foundry stays up), then a small autoconf ./configure without cross_compiling=yes.
+- Built on the Mac only, not run on the phone.
+
+## 101.211 (2026-12-02): __LINKEDIT left out of the executable region
+- tl/loader/tl_loader.c: when __LINKEDIT is an image's last segment, vmsize ends before it and neither mapping path maps it (the loader reads linkedit data from the file).
+- vmsize users checked: parse, map_segments and map_segments_aliased, the slot sizes, find_unwind, tl_image_containing, tl_image_size (log lines only), replacement (sets 0): fine. One side effect: in tool_take, a built program takes over the oldest slot only if that slot holds the new file's size + 5 MB; slots are now smaller than before by the old linkedit, so past 12 built programs a slot is taken over less often.
+- Knob: HENGE_TOOL_LINKEDIT=1 maps it as before.
+- Mac, region use in the same test process (HENGE_TOOL_LINKEDIT=1 -> default), Command Line Tools binaries: after loading clang 157 -> 119 MB; after loading swift-frontend 215 -> 166 MB. Both ran --version. Claude Code 2.1.71 --version ran in test_tl_term both ways. test-tl-throw 0 failures; test_tl_glue as before.
+- Phone test: restart Foundry, build a sample project, read the "MB of the region in use" lines in henge.log; then the long build that used to end in 127.
+- Built on the Mac only, not run on the phone.
+
+## 101.212 (2026-12-02): a GPU program's heap is kept after its run
+- tl/loader: a namespace that loaded Metal, QuartzCore, IOSurface, MoltenVK or libvulkan (as a dependency or by dlopen) keeps its heap, thread keys and open files when a run ends; malloc_zone_pressure_relief returns unused pages. henge.log: "kept the heap of <path> (N MB in use) ...".
+- Only GPU libraries trigger it (decided 2026-12-02). FIX-PLAN.md also named any run that registered Objective-C; ld is loaded that way, so every link would have kept its heap.
+- Knob: HENGE_TOOL_KEEP_ZONE=0 turns it off; =1 keeps every run's heap (test only; no pressure relief). Set it in Settings > Engine options, then quit and reopen Foundry.
+- Hypothesis only: that this heap is why a MoltenVK program crashes on its second start.
+- Mac: test-tl-throw 0 failures at default (3 heaps kept: the runs of the test program that links Metal), =1 (196 kept) and =0 (none). test_tl_glue as before. No MoltenVK program was run.
+- Phone test: three starts of the MoltenVK program in one launch, with HENGE_TOOL_KEEP_ZONE=0 and again without it; read henge.log for "mvk-error" and "kept the heap". Then one normal build.
+- Built on the Mac only, not run on the phone.
+
+## 101.213 (2026-12-02): running tools keep Foundry awake in the background
+- tl_tool_busy() (tl_tool.h), henge_tl_tool_busy() for Swift; TerminalSession.working counts it before the 45 s drawing rule and before the 1 h cap. FIX-PLAN.md counted every listed run; a stuck copy stays listed for good, so only runs that have not ended count.
+- Consequence: a tool left waiting or serving in the background (a server) keeps Foundry awake with no time limit while Claude runs.
+- Docs: BUILD-NOTES.md and GETTING-STARTED.md: on screen only while a program that draws runs; builds carry on with Settings > Keep Foundry awake on.
+- No knob of its own: Settings > Keep Foundry awake off turns all of it off.
+- Mac: test-tl-throw 0 failures, with a new busy check. The Swift change was not compiled at the time (see the simulator entry below).
+- Phone test: start a build of 10+ minutes (once as a make from Claude's Bash tool), lock the screen, come back; henge.log should show "keepalive ... staying awake (silent audio)" and the build should have finished.
+- Built on the Mac only, not run on the phone.
+
+## iOS simulator check of 101.210 to 101.213 (2026-12-02)
+- All of ios/Henge's Swift (with ios/HengeJITHelper/HengeJITMessages.swift) type-checks against the iOS 27.2 simulator SDK.
+- tests/test_tl_throw.c built for arm64-apple-ios17.0-simulator and run with simctl spawn: 0 failures. HENGE_TOOL_LINKEDIT=1 with HENGE_TOOL_KEEP_ZONE=0: 0 failures. HENGE_TOOL_FAULTS=0: the process dies with 139 at the first fault.
+- Same place, scratch harness: the Command Line Tools clang, loaded as a tool, built tests/tl/segv.c (with ld); the result ran three times, each exit 139 "terminated: ... memory ...", and clang ran again afterwards. Region after clang (two copies) and ld: 388 MB with HENGE_TOOL_LINKEDIT=1, 297 MB by default. ld kept no heap.
+- The app itself, from a scratch copy of 101.213 changed only to build for the simulator (libslirp, pairing and installer stand-ins, no JIT helper, the JIT region from host/jit_region.c; none of this is in the repository): launched, JIT on. A stand-in program named claude-demo in the Mac Apps terminal started tools with posix_spawn: segv three times, each 139, the app stayed up. Then a silent 150 s tool: sent to the background after 67 s without output, henge.log "in the background: staying awake (silent audio)"; "keepalive off: nothing left to keep" about 45 s after the tool ended. Claude Code itself was not run.
+- Not covered: the simulator runs on the Mac's kernel, so the phone's JIT, memory limits, suspension in the background and GPU are untested. Phase C has no MoltenVK run.
+
+## 101.214 (2026-12-02): review fixes to 101.210 and 101.213
+- Stack overflow in a tool: tool_faulted now runs on a fresh 256 KB stack (it ran on the exhausted one, and the app died). Exit 139, "the program ran out of stack". Under HENGE_TOOL_FAULTS as before.
+- Background time: tl_tool_busy no longer counts tools once none has started, ended or printed for 3 hours. HENGE_TOOL_QUIET_CAP (seconds, 0: no limit). A server that keeps printing still keeps the phone awake; a build silent for over 3 hours would be dropped.
+- tool_as gives a system thread back its previous exception ports, so a later fault of the app's own there reaches crash_log. A tool's other system-thread callbacks (not blocks wrapped by tool_as) are no longer covered by a port a block left behind.
+- Found by the new tests, older than this branch: once a run had ended or been stopped, a block of its on a dispatch thread called pthread_exit at its next wait, which ends the app. Threads only lent to a tool are no longer exited (tool_point).
+- Mac: test-tl-throw 0 failures, 5 runs of 5 (new: deep, deepthread, queue, blocks, quiet cases). Before the fixes the deep case killed the process; with the port restore removed the port check fails (60 left). tl_loader.c compiles for arm64 iOS. test_tl_glue as before.
+- iOS simulator: the same tests with simctl spawn, 0 failures, 2 runs of 2. The app, rebuilt from the scratch copy as in the entry above (rebuild its libhengetl.a too, not only the app: a first try ran the old loader and died on the deep case in tool_faulted): a stand-in program ran segv with no argument, deep, deepthread, queue and again none; each ended with 139 and the app stayed up. The simulator needed two restarts on the way (it had stopped launching any app).
+- Built on the Mac only, not run on the phone. Phone test: as 101.210, plus a deeply recursive program (tests/tl/segv.c with the argument deep).
+
+## 101.215 (2026-12-02): open the built IPA in the signing app
+- New ios/Henge/BuiltApps.swift: after a good build, "Open in…" in a bar under the terminal's title bar and in a card on the Claude tab; it shows the share sheet with the IPA. The last IPA is remembered across restarts. Foundry still never signs or installs.
+- New tool share_ipa: only shows that sheet. ProjectBuilder.ipa says what the last build wrote; ToolHooks (ToolServer.swift) is how tools reach the screen.
+- Mac: make build/test_project ok; a scratch harness built a ready-made kit project and called share_ipa before and after (refused, then shown); all of the app's Swift type-checks against the iOS simulator SDK.
+- Phone test: build the sample app, tap Open in…, pick the signer, and check that it receives the file. Also ask Claude to "open it in my signer".
+- Built on the Mac only, not run on the phone.
+
+## 101.216 (2026-12-02): prototype first
+- The project_help text (ios/Henge/ProjectTools.swift) tells Claude: for a new app or screen, describe the screens, make a prototype and get approval before writing Swift; not for logic-only work, tools and small fixes.
+- Mac: make build/test_project ok. How Claude follows it was not tried.
+- Phone test: ask for "a habit tracker app" and check that Claude stops at a prototype and asks.
+- Built on the Mac only, not run on the phone.
+
+## 101.217 (2026-12-02): HTML prototype viewer
+- New tool show_prototype and ios/Henge/PrototypeViewer.swift: <project>/prototype/index.html full screen under a bar with Close, Reload and Looks good; also a Prototype card on the Claude tab. project_help gained the layout and a starter ios.css.
+- Looks good types "The prototype of <name> is approved: build it." into Claude's prompt without return (the person presses it), so a tap can never answer a question Claude is asking.
+- ios/Henge/PrototypeRules.swift: only the prototype folder's files; a content block list stops everything from the network, the view refuses to go elsewhere, WebRTC is removed, and nothing is shown if the list cannot be made.
+- "WebKit" added to henge-project.json's frameworks.
+- Mac: a real WKWebView with PrototypeRules and a local server: no request arrived with the rules, ten without them; local script and style loaded, reload showed an edit. This found the first page being refused over /private spelled two ways; fixed. A scratch harness checked show_prototype, also with links leading out of the project. Type-check as before.
+- Phone test: a 3-screen prototype: open it, tap between screens, change a colour through Claude, Reload, then Looks good and return. Check that WebKit links in the build made on the phone.
+- Built on the Mac only, not run on the phone.
+
+## 101.218 (2026-12-02): region and memory meter
+- tl/loader: tl_region_used, tl_region_size and tl_tool_list (the loaded tool copies with their share of the region, a built program's whole slot counted); henge_tl_* wrappers for Swift.
+- ios/Henge/RegionMeter.swift: a thin gauge under the terminal's title bar, "Code used/size MB · Memory left", read every 2 s while the terminal is on screen, amber over 85%; a tap lists what is loaded and "Everything else" (the terminal's program, dylibs outside tool copies).
+- No off switch: it only reads.
+- Mac: test-tl-throw 0 failures with a new region check (88 of 1184 MB, 11 copies listed); tl_loader.c compiles for arm64 iOS; type-check as before.
+- Phone test: run a build and watch it climb; the number matches henge.log's "MB of the region in use".
+- Built on the Mac only, not run on the phone.
+
+## 101.219 (2026-12-02): notification when a background build ends
+- ios/Henge/BuildNotice.swift: with Foundry in the background, a local notification when a build ends ("Build finished: X.ipa" / "Build failed: N errors", counted in the clipped log), when run_command, download or the GitHub tools end after more than 30 s, and when tool runs the terminal's program started itself (a make from Claude's shell) end after more than 30 s. A tap opens the terminal.
+- Permission is asked the first time it would be used: when the first build starts, or a run passes 30 s, with Foundry on screen (iOS cannot ask from the background). Turning notifications off in iOS Settings is the off switch.
+- tl_tool.h: tl_tool_running, tl_tool_busy without the 3-hour quiet cap; the notice uses it, so silence is not reported as an end.
+- Needs Settings > Keep Foundry awake: suspended, nothing runs and nothing is posted.
+- Mac: test-tl-throw 0 failures (quiet check extended); the scratch harness checked what the build tools report and the notification's words; type-check as before. No notification was posted or tapped.
+- Phone test: start a long build, allow notifications, lock the screen, wait for the notification and tap it. Again with a long make from Claude's shell.
+- Built on the Mac only, not run on the phone.
+
+## 101.220 (2026-12-02): recent failures
+- tl_tool.h keeps the last 20 "terminated: …" lines (tool, exit code, time) as tool_faulted, tool_trapped and uncaught exceptions write them; their wording is unchanged. tl_tool_failures reads them.
+- ios/Henge/Failures.swift: "Recent failures" with Copy, reached from a red warning with the count in the terminal's gauge (shown once something failed) and from the gauge's sheet. The list lasts until Foundry is quit.
+- Mac: test-tl-throw 0 failures (new: the list, newest first, a short buffer, and a trap case in tests/tl/segv.c); tl_loader.c compiles for arm64 iOS; make build/test_project ok; type-check as before.
+- Phone test: run tests/tl/segv.c built in the terminal, open Recent failures, Copy, paste into Claude.
+- Built on the Mac only, not run on the phone.

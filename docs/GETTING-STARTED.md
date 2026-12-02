@@ -90,7 +90,7 @@ Foundry never signs or installs apps by itself.
 |---|---|
 | A tool exits with code **127** | The phone's code memory is full. **Close and reopen Foundry** (and turn JIT on again). This is normal. |
 | Foundry closes during a build | Reopen it, tell Claude "Foundry crashed during the build". It will resume from where it stopped. |
-| A build hangs in the background | Keep Foundry **on screen** while building. iOS pauses apps in the background. |
+| A build hangs in the background | Turn Settings > Keep Foundry awake **on**: builds then carry on in the background. Keep Foundry **on screen** only while a program that draws runs (run_program, games). |
 | `./configure` crashes or hangs | Never let configure run test programs. Ask Claude to use the recipes in the build notes. |
 
 Rules Claude already follows (good to know):

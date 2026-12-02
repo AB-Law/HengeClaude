@@ -39,13 +39,14 @@ final class TerminalSession: ObservableObject {
     }
 
     /// The program is at work: it drew something a short while ago (Claude Code's progress line moves the whole time it
-    /// works, and stands still while it waits for the person), or a tool it called has not answered yet. KeepAlive asks.
+    /// works, and stands still while it waits for the person), a tool it called has not answered yet, or a tool (a
+    /// compiler, a make) is running, however silent and however long. KeepAlive asks.
     var working: Bool {
         lock.lock()
         let recent = ProcessInfo.processInfo.systemUptime - lastOutput < 45, over = ended
         lock.unlock()
         guard started, !over, !ProgramRunner.active, let server else { return false } // Claude's only: others may draw on and on
-        if server.busy { return true }
+        if server.busy || henge_tl_tool_busy() != 0 { return true }
         // A screen that only moves (no network, a status line) is not worth the battery for longer than this.
         if let left, ProcessInfo.processInfo.systemUptime - max(left, server.called) > 3600 { return false }
         return recent
@@ -53,6 +54,8 @@ final class TerminalSession: ObservableObject {
 
     private let typing = DispatchQueue(label: "terminal input")
     fileprivate func hasEnded() { lock.lock(); ended = true; lock.unlock() }
+    /// A program is there to type to.
+    var running: Bool { lock.lock(); defer { lock.unlock() }; return started && !ended }
     func send(_ s: String) {
         let bytes = Array(s.utf8)
         typing.async { bytes.withUnsafeBufferPointer { p in p.withMemoryRebound(to: CChar.self) { henge_tl_term_write($0.baseAddress, $0.count) } } }
@@ -176,7 +179,7 @@ final class TerminalSession: ObservableObject {
             args += ["--add-dir", Sharing.folder.path]
             let chats = ProjectMaker.moveChats(home: Self.home, here: Self.projects.path)
             if chats > 0 { HengeLog.log("macapps", "terminal: \(chats) chat(s) of an earlier install are in /resume again") }
-            let s = ToolServer(tools: ProjectTools.make(folder: Self.projects, home: Self.home, token: { GitHubToken.read() }, run: Self.runTool, program: Self.runProgram, stop: { henge_tl_program_stop() }, stopTools: { henge_tl_tool_stop($0) }, shared: Sharing.folder) {
+            let s = ToolServer(tools: ProjectTools.make(folder: Self.projects, home: Self.home, token: { GitHubToken.read() }, run: Self.runTool, program: Self.runProgram, stop: { henge_tl_program_stop() }, stopTools: { henge_tl_tool_stop($0) }, shared: Sharing.folder, hooks: .app) {
                 HengeLog.log("macapps", "terminal: \($0)")
             })
             if s.start() {
@@ -926,11 +929,13 @@ struct MacTerminalView: View {
             .padding(.horizontal, 10).frame(height: 38)
             .background(LinearGradient(colors: [Color(white: 0.235), Color(white: 0.17)], startPoint: .top, endPoint: .bottom))
             Rectangle().fill(Color.black.opacity(0.9)).frame(height: 1)
+            RegionBar()
             if !session.said.isEmpty {
                 Text(session.said).font(.system(size: 12, design: .monospaced)).foregroundStyle(Color(white: 0.75))
                     .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 10).padding(.vertical, 4).background(Color(white: 0.10))
             }
+            BuiltBar()
             TerminalRepresentable()
             // Answer Claude's questions without the keyboard: arrows pick, return accepts.
             if !keyboardUp {

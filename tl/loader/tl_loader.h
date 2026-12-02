@@ -135,6 +135,16 @@ int tl_tool_exists(const char *name);
 void *tl_tool_file_action(const char *symbol);
 int tl_tool_kill(pid_t pid);
 void tl_tool_stop(TlImage *tool);
+int tl_tool_busy(void); /* a tool or a tool's child is running */
+int tl_tool_running(void); /* the same, however long it has been silent */
+/* The last runs (20 at most) that ended in a "terminated: …" line, newest first, into out: "date time  tool  exit N" and
+   that line for each, as many as fit whole; their number. */
+int tl_tool_failures(char *out, size_t n);
+/* The executable region: bytes taken (never given back) and its size; 0 before anything is loaded. */
+size_t tl_region_used(void);
+size_t tl_region_size(void);
+/* The loaded copies of tools into out, a "name\tbytes of the region\n" each, as many as fit whole; their number. */
+int tl_tool_list(char *out, size_t n);
 /* Those tl_tool_command started in this folder, and what they started. */
 void tl_tool_stop_in(const char *cwd);
 /* A program to run with tl_tool_run_at that is built again and again: each build loads in place of the one before

@@ -16,6 +16,9 @@ static HvJitRegion jit;
 static HengeDualMapping mapping;
 _Atomic int henge_tl_ran;
 int henge_vm_state(void) { return 0; }
+/* Written in Swift in the app (ToolSwiftArgs.swift, ProjectTools.swift): stand-ins, so the test links. */
+void *henge_tool_swift_args(int argc, const char *const *argv) { (void)argc, (void)argv; return NULL; }
+void henge_tool_read_line(void) {}
 HengeDualMapping *henge_ios_jit_get_mapping(void) { return &mapping; }
 static int failures;
 static int rm_one(const char *p, const struct stat *st, int flag, struct FTW *f) { (void)st, (void)flag, (void)f; return remove(p); }

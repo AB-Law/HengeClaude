@@ -19,6 +19,9 @@ void henge_tool_print(void) {} /* ProjectTools.swift */
 void henge_tool_debug_print(void) {}
 void henge_tool_swift(void) {}
 int henge_vm_state(void) { return 0; }
+/* Written in Swift in the app (ToolSwiftArgs.swift, ProjectTools.swift): stand-ins, so the test links. */
+void *henge_tool_swift_args(int argc, const char *const *argv) { (void)argc, (void)argv; return NULL; }
+void henge_tool_read_line(void) {}
 HengeDualMapping *henge_ios_jit_get_mapping(void) { return &mapping; }
 static FILE *out;
 static _Atomic int done;

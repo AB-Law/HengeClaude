@@ -15,6 +15,7 @@
 #include <copyfile.h>
 #include <stdatomic.h>
 #include <dirent.h>
+#include <time.h>
 
 typedef struct TlToolExit { void (*fn)(void *); void *arg; } TlToolExit;
 typedef struct TlToolMap { void *at; size_t len; int tag; unsigned obj; } TlToolMap;   /* obj: the VM object behind it when mapped */   /* tag: its VM tag (anonymous), 0 = a file's */
@@ -26,6 +27,7 @@ typedef struct TlToolRun {
     malloc_zone_t *zone;
     pthread_t thread;
     int argc, code, ended, stuck;
+    void *fault_stack;  /* the stack tool_faulted ran on, when its first thread ended from there */
     const char **argv;
     char **env;         /* its environment */
     const char *command; /* the folder tl_tool_command started it in */
@@ -56,6 +58,8 @@ typedef struct TlToolRun {
 static pthread_mutex_t g_tool_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_tool_cond = PTHREAD_COND_INITIALIZER;
 static TlToolRun *g_tool_runs[TL_MAX_NS]; /* what each namespace runs now */
+static _Atomic uint64_t g_tool_sign;      /* when a tool last started, ended or printed (tl_tool_busy) */
+static void tool_sign(void) { atomic_store_explicit(&g_tool_sign, clock_gettime_nsec_np(CLOCK_MONOTONIC), memory_order_relaxed); }
 static TlToolRun g_tool_none;             /* for a call from code that belongs to none */
 static pthread_key_t g_tool_key;          /* the run a thread belongs to */
 static pthread_once_t g_tool_once = PTHREAD_ONCE_INIT;
@@ -226,7 +230,7 @@ static void tool_zone_noop(malloc_zone_t *z) { (void)z; }
 
 static void tool_done(TlToolRun *r, int code, int stuck) {
     pthread_mutex_lock(&g_tool_lock);
-    if (!r->ended) r->ended = 1, r->code = code, r->stuck = stuck;
+    if (!r->ended) r->ended = 1, r->code = code, r->stuck = stuck, tool_sign();
     pthread_cond_broadcast(&g_tool_cond);
     pthread_mutex_unlock(&g_tool_lock);
 }
@@ -269,15 +273,17 @@ void tl_tool_uncaught(char *out, size_t n, void **at, int *nat);
 int tl_tool_guard(void (*fn)(void *), void *arg, char *out, size_t n);
 void *tl_tool_set_terminate(void (*fn)(void));
 static void (*volatile g_app_terminate)(void);
-static int tool_call_stack_run(TlToolRun **out) {
-    void *at[64];
-    int n = backtrace(at, 64);
+static int tool_frames_run(void *const *at, int n, TlToolRun **out) {
     for (int i = 0; i < n; i++) {
         TlImage *im = tl_image_containing(at[i]);
         TlToolRun *r = im && im->ns > 0 && im->ns < TL_MAX_NS ? g_tool_runs[im->ns] : NULL;
         if (r) { *out = r; return 1; }
     }
     return 0;
+}
+static int tool_call_stack_run(TlToolRun **out) {
+    void *at[64];
+    return tool_frames_run(at, backtrace(at, 64), out);
 }
 /* Whether the exception was thrown by the program itself, not inside a system library that may hold locks. */
 static int tool_own_throw(void) {
@@ -292,12 +298,48 @@ static int tool_own_throw(void) {
     }
     return 0;
 }
+/* The last runs that ended in "terminated: …", for the app to show without reading henge.log. */
+#define TL_FAILURES 20
+static struct { time_t at; int code; char tool[64], line[640]; } g_failures[TL_FAILURES];
+static unsigned g_nfailures; /* ever */
+static pthread_mutex_t g_failure_lock = PTHREAD_MUTEX_INITIALIZER;
+static void tool_failed(const TlToolRun *r, const char *why, int code) {
+    const char *s = strrchr(r->exe->path, '/');
+    pthread_mutex_lock(&g_failure_lock);
+    __typeof__(g_failures[0]) *f = &g_failures[g_nfailures++ % TL_FAILURES];
+    f->at = time(NULL), f->code = code;
+    snprintf(f->tool, sizeof f->tool, "%s", s ? s + 1 : r->exe->path);
+    snprintf(f->line, sizeof f->line, "%s", why);
+    size_t n = strlen(f->line);
+    while (n && f->line[n - 1] == '\n') f->line[--n] = 0;
+    for (char *p = f->line; *p; p++)
+        if (*p == '\n' || *p == '\r') *p = ' ';
+    pthread_mutex_unlock(&g_failure_lock);
+}
+int tl_tool_failures(char *out, size_t n) {
+    size_t at = 0;
+    int listed = 0;
+    if (n) out[0] = 0;
+    pthread_mutex_lock(&g_failure_lock);
+    for (unsigned i = 0; i < TL_FAILURES && i < g_nfailures; i++) { /* newest first */
+        const __typeof__(g_failures[0]) *f = &g_failures[(g_nfailures - 1 - i) % TL_FAILURES];
+        struct tm t;
+        char when[32] = "";
+        if (localtime_r(&f->at, &t)) strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S", &t);
+        const int k = snprintf(out + at, n - at, "%s  %s  exit %d\n%s\n", when, f->tool, f->code, f->line);
+        if (k < 0 || (size_t)k >= n - at) { if (n > at) out[at] = 0; break; }
+        at += (size_t)k, listed++;
+    }
+    pthread_mutex_unlock(&g_failure_lock);
+    return listed;
+}
 static void tool_say_uncaught(TlToolRun *r, const char *what) {
     char why[640];
     int n = snprintf(why, sizeof why, "terminated: an exception was not caught%s%s%s\n", what[0] ? ": " : "", what,
                      tl_tool_away ? " (Henge is in the background, where iOS gives it no GPU)" : "");
     if (n >= (int)sizeof why) n = sizeof why - 1;
     tl_log("%s: %.*s", r->exe->path, n - 1, why);
+    tool_failed(r, why, 134);
     tool_text_to(r, 2, why, (size_t)n);
 }
 /* Where the exception came from, as library+offset: what a report needs, without any path. */
@@ -392,6 +434,7 @@ static void tool_trapped(unsigned long insn) {
                      tl_tool_away ? " (Henge is in the background, where iOS gives it no GPU)" : "");
     if (n >= (int)sizeof why) n = sizeof why - 1;
     tl_log("%s: %.*s", r->exe->path, n - 1, why);
+    tool_failed(r, why, 133);
     tool_text_to(r, 2, why, (size_t)n);
     void *here[40];
     tool_say_stack(r, "trapped at", here, backtrace(here, 40));
@@ -400,6 +443,67 @@ static void tool_trapped(unsigned long insn) {
         pthread_exit(NULL);
     }
     tool_done(r, 133, 1);
+    for (;;) pause();
+}
+/* A bad memory access or an arithmetic fault ends the program it was in the same way, with the code a shell gives that
+   signal (139, 138, 136): otherwise the signal reaches the terminal program's handler, which ends the app. A tool cannot
+   set its own handlers for these (tool_sigaction), so nothing is taken from it. HENGE_TOOL_FAULTS=0 turns this off.
+   A fault while the thread holds a system lock (malloc, dyld, objc) can still hang the app later. */
+#define TOOL_FAULT_MASK (EXC_MASK_BAD_ACCESS | EXC_MASK_ARITHMETIC)
+static int tool_faults_on(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("HENGE_TOOL_FAULTS"); on = !(e && e[0] == '0'); }
+    return on;
+}
+#define TOOL_FAULT_STACK ((size_t)256 << 10)
+/* The frames from this one down, by their chain. backtrace() stops at the bounds of the thread's own stack, and
+   tool_faulted does not run on it. */
+static __attribute__((noinline)) int tool_frames(void **at, int max) {
+    uintptr_t fp = (uintptr_t)__builtin_frame_address(0);
+    int n = 0;
+    while (n < max && fp && !(fp & 7)) {
+        uintptr_t pair[2];
+        vm_size_t got = 0;
+        if (vm_read_overwrite(mach_task_self(), (vm_address_t)fp, sizeof pair, (vm_address_t)pair, &got) || got != sizeof pair || !pair[1]) break;
+        at[n++] = (void *)(pair[1] & 0x0000FFFFFFFFFFFFull);
+        if (n > 2 && pair[0] <= fp) break; /* the first steps cross from one stack to the other, up or down */
+        fp = pair[0];
+    }
+    return n;
+}
+/* stack: the one this runs on (tool_trap_loop), NULL if there was no memory for one. */
+static void tool_faulted(unsigned long sig, unsigned long addr, void *stack) {
+    /* A fault from here on goes to the signal handlers as before, not round and round through this. */
+    mach_port_t self = mach_thread_self();
+    thread_set_exception_ports(self, TOOL_FAULT_MASK, MACH_PORT_NULL, EXCEPTION_DEFAULT, THREAD_STATE_NONE);
+    mach_port_deallocate(mach_task_self(), self);
+    void *here[40];
+    const int nhere = tool_frames(here, 40);
+    TlToolRun *r = pthread_getspecific(g_tool_key);
+    if (!r) tool_frames_run(here, nhere, &r);
+    if (!r) { if (g_app_terminate) g_app_terminate(); abort(); } /* not a tool's */
+    /* An access just under the thread's stack: it ran out, which a Mac reports as SIGSEGV whatever the kernel's code. */
+    const uintptr_t bottom = (uintptr_t)pthread_get_stackaddr_np(pthread_self()) - pthread_get_stacksize_np(pthread_self());
+    const int overflow = sig != SIGFPE && addr < bottom + 0x4000 && addr + ((uintptr_t)1 << 20) > bottom;
+    if (overflow) sig = SIGSEGV;
+    const int code = 128 + (int)sig;
+    char why[240];
+    int n;
+    if (overflow) n = snprintf(why, sizeof why, "terminated: the program ran out of stack (a recursion without end?)");
+    else if (sig == SIGFPE) n = snprintf(why, sizeof why, "terminated: the program had an arithmetic fault");
+    else n = snprintf(why, sizeof why, "terminated: %s (address 0x%lx)", sig == SIGBUS ? "the program had a bus error" : "the program read or wrote memory it does not have", addr);
+    n += snprintf(why + n, sizeof why - n, "%s\n", tl_tool_away ? " (Henge is in the background, where iOS gives it no GPU)" : "");
+    if (n >= (int)sizeof why) n = sizeof why - 1;
+    tl_log("%s: %.*s", r->exe->path, n - 1, why);
+    tool_failed(r, why, code);
+    tool_text_to(r, 2, why, (size_t)n);
+    tool_say_stack(r, "faulted at", here, nhere);
+    if (!r->keeps && pthread_equal(pthread_self(), r->thread)) {
+        r->fault_stack = stack; /* freed once this thread is joined */
+        r->code = code;
+        pthread_exit(NULL);
+    }
+    tool_done(r, code, 1);
     for (;;) pause();
 }
 static void *tool_trap_loop(void *x) {
@@ -425,7 +529,9 @@ static void *tool_trap_loop(void *x) {
             uint32_t insn = 0;
             vm_size_t got = 0;
             int ours = 0;
-            if (vm_read_overwrite(mach_task_self(), (vm_address_t)pc, 4, (vm_address_t)&insn, &got) == KERN_SUCCESS && got == 4) {
+            const int fault = m.exception == EXC_BAD_ACCESS || m.exception == EXC_ARITHMETIC;
+            if (fault) ours = !g_alias_probing; /* the loader's own probes expect their signal */
+            else if (vm_read_overwrite(mach_task_self(), (vm_address_t)pc, 4, (vm_address_t)&insn, &got) == KERN_SUCCESS && got == 4) {
                 if ((insn & 0xffe0001f) == 0xd4200000) { /* brk #imm */
                     unsigned imm = (insn >> 5) & 0xffff;
                     ours = imm != 0 && imm != 0xf00d && imm != 0x69;
@@ -434,9 +540,20 @@ static void *tool_trap_loop(void *x) {
             if (ours) {
                 uintptr_t sp = ((uintptr_t)arm_thread_state64_get_sp(st) - 512) & ~(uintptr_t)15;
                 st.__x[0] = insn;
+                if (fault) {
+                    /* A stack of its own: the thread's may be the very thing that ran out. */
+                    void *stack = mmap(NULL, TOOL_FAULT_STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+                    if (stack == MAP_FAILED) stack = NULL;
+                    else sp = ((uintptr_t)stack + TOOL_FAULT_STACK - 512) & ~(uintptr_t)15;
+                    st.__x[2] = (uint64_t)stack;
+                    /* As the kernel makes signals of these: a bad address is SIGSEGV, another bad access SIGBUS. */
+                    st.__x[0] = m.exception == EXC_ARITHMETIC ? SIGFPE : m.code[0] == KERN_INVALID_ADDRESS ? SIGSEGV : SIGBUS;
+                    st.__x[1] = m.exception == EXC_ARITHMETIC ? 0 : (uint64_t)m.code[1];
+                }
                 arm_thread_state64_set_sp(st, sp);
-                arm_thread_state64_set_lr_fptr(st, (void *)(pc + 4)); /* the trap shows in its backtrace */
-                arm_thread_state64_set_pc_fptr(st, tool_trapped);
+                arm_thread_state64_set_lr_fptr(st, (void *)(fault ? pc : pc + 4)); /* the trap or fault shows in its backtrace */
+                if (fault) arm_thread_state64_set_pc_fptr(st, tool_faulted);
+                else arm_thread_state64_set_pc_fptr(st, tool_trapped);
                 y.ret = KERN_SUCCESS;
                 y.flavor = ARM_THREAD_STATE64;
                 y.nstate = ARM_THREAD_STATE64_COUNT;
@@ -462,18 +579,48 @@ static void tool_trap_init(void) {
     pthread_attr_destroy(&a);
     g_trap_port = p;
 }
-static void tool_trap_watch(void) {
+/* What a thread's exception ports were before tool_trap_watch, for a thread that is only lent to a tool. */
+typedef struct {
+    exception_mask_t mask, masks[EXC_TYPES_COUNT];
+    mach_port_t ports[EXC_TYPES_COUNT];
+    exception_behavior_t behaviors[EXC_TYPES_COUNT];
+    thread_state_flavor_t flavors[EXC_TYPES_COUNT];
+    mach_msg_type_number_t n;
+} TlTrapWas;
+static void tool_trap_unwatch(const TlTrapWas *was) {
+    if (!was->mask) return;
+    mach_port_t self = mach_thread_self();
+    thread_set_exception_ports(self, was->mask, MACH_PORT_NULL, EXCEPTION_DEFAULT, THREAD_STATE_NONE);
+    for (mach_msg_type_number_t i = 0; i < was->n; i++) {
+        if (!MACH_PORT_VALID(was->ports[i])) continue;
+        thread_set_exception_ports(self, was->masks[i] & was->mask, was->ports[i], was->behaviors[i], was->flavors[i]);
+        mach_port_deallocate(mach_task_self(), was->ports[i]);
+    }
+    mach_port_deallocate(mach_task_self(), self);
+}
+/* was: filled in with what to give back (tool_trap_unwatch), NULL for a thread that stays the tool's. */
+static void tool_trap_watch(TlTrapWas *was) {
+    if (was) was->mask = 0, was->n = 0;
     pthread_once(&g_trap_once, tool_trap_init);
     if (!g_trap_port) return;
     mach_port_t self = mach_thread_self();
-    thread_set_exception_ports(self, EXC_MASK_BREAKPOINT | EXC_MASK_BAD_INSTRUCTION, g_trap_port,
-                               (exception_behavior_t)(EXCEPTION_STATE | MACH_EXCEPTION_CODES), ARM_THREAD_STATE64);
+    const exception_mask_t mask = EXC_MASK_BREAKPOINT | EXC_MASK_BAD_INSTRUCTION | (tool_faults_on() ? TOOL_FAULT_MASK : 0);
+    const exception_behavior_t how = (exception_behavior_t)(EXCEPTION_STATE | MACH_EXCEPTION_CODES);
+    if (!was) thread_set_exception_ports(self, mask, g_trap_port, how, ARM_THREAD_STATE64);
+    else {
+        was->n = EXC_TYPES_COUNT;
+        if (!thread_swap_exception_ports(self, mask, g_trap_port, how, ARM_THREAD_STATE64, was->masks, &was->n, was->ports, was->behaviors, was->flavors))
+            was->mask = mask;
+        else was->n = 0;
+    }
     mach_port_deallocate(mach_task_self(), self);
 }
 
 /* Where a thread of the program waits, it ends when it is time to. */
 static void tool__exit(int code);
+static __thread int g_tool_lent; /* a system's thread (or the app's main one) running a tool's block (tool_as) */
 static void tool_point(void) {
+    if (g_tool_lent) return; /* not the tool's to end: pthread_exit on a dispatch thread ends the app */
     int main = pthread_equal(pthread_self(), g_tool.thread);
     if (main && g_tool.kill && !g_tool.stop) tool__exit(137);
     if (!main && (g_tool.stop || g_tool.kill)) pthread_exit(NULL);
@@ -486,7 +633,7 @@ static void *tool_thread_start(void *x) {
     void *r;
     pthread_setspecific(g_tool_key, t.run);
     tool_enter_folder(t.run);
-    tool_trap_watch();
+    tool_trap_watch(NULL);
     pthread_cleanup_push(tool_thread_gone, t.run);
     r = t.fn(t.arg);
     pthread_cleanup_pop(1);
@@ -589,6 +736,7 @@ static int tool_is_out(FILE *f) { return f == stdout || f == stderr; }
 /* What fd means to the tool: a file of the app's, or -1 for the host (or, for input, nothing). */
 static int tool_fd(TlToolRun *r, int fd) { return fd >= 0 && fd <= 2 ? r->std[fd] : fd; }
 static void tool_text_to(TlToolRun *r, int fd, const void *p, size_t n) {
+    tool_sign();
     int to = tool_fd(r, fd);
     if (to >= 0) {
         const char *c = p;
@@ -610,6 +758,7 @@ static void tool_text_to(TlToolRun *r, int fd, const void *p, size_t n) {
 static ssize_t tool_write(int fd, const void *p, size_t n) {
     TlToolRun *r = &g_tool;
     int to = tool_fd(r, fd);
+    if (fd == 1 || fd == 2) tool_sign();
     if (to >= 0) return write(to, p, n);
     tool_text_to(r, fd, p, n);
     return (ssize_t)n;
@@ -617,6 +766,7 @@ static ssize_t tool_write(int fd, const void *p, size_t n) {
 static ssize_t tool_writev(int fd, const struct iovec *v, int n) {
     TlToolRun *r = &g_tool;
     int to = tool_fd(r, fd);
+    if (fd == 1 || fd == 2) tool_sign();
     if (to >= 0) return writev(to, v, n);
     ssize_t all = 0;
     for (int i = 0; i < n; i++) tool_text_to(r, fd, v[i].iov_base, v[i].iov_len), all += (ssize_t)v[i].iov_len;
@@ -1040,7 +1190,10 @@ static void tool_as(TlToolRun *r, void (^block)(void)) {
     pthread_setspecific(g_tool_key, r);
     int moved = !was && r->cwd && g_thread_chdir;
     if (moved) g_thread_chdir(r->cwd);
-    if (!was && !pthread_main_np()) tool_trap_watch(); /* a Swift fatal error in the block ends the tool, not the app */
+    const int lent = g_tool_lent;
+    if (!was) g_tool_lent = 1;
+    TlTrapWas before = {0};
+    if (!was && !pthread_main_np()) tool_trap_watch(&before); /* a Swift fatal error in the block ends the tool, not the app */
     char what[400];
     if (!pthread_main_np()) block();
     else if (tl_tool_guard(tool_call_block, (void *)block, what, sizeof what)) { /* the app's main thread goes on */
@@ -1048,7 +1201,9 @@ static void tool_as(TlToolRun *r, void (^block)(void)) {
         tool_done(r, 134, 1);
     }
     if (moved && g_thread_fchdir) g_thread_fchdir(-1); /* back to the app's folder */
+    tool_trap_unwatch(&before); /* the system's thread goes back as it was: a later fault there is not the tool's */
     pthread_setspecific(g_tool_key, was);
+    g_tool_lent = lent;
 }
 static void tool_dispatch_apply(size_t n, dispatch_queue_t q, void (^block)(size_t)) {
     TlToolRun *r = &g_tool;
@@ -1691,7 +1846,7 @@ static TlImage *tool_load(const char *path, int own_objc, char *err, size_t errl
     char *argv[] = {(char *)path, NULL};
     TlProc *p = proc_new(0, argv, environ);
     if (!p) { set_err(err, errlen, "too many programs"); return NULL; }
-    g_is_tool[p->ns] = 1, g_no_objc[p->ns] = own_objc;
+    g_is_tool[p->ns] = 1, g_no_objc[p->ns] = own_objc, g_uses_gpu[p->ns] = 0;
     p->exe = load_library_in(path, p->ns, err, errlen);
     if (!p->exe) { g_procs[p->ns] = NULL; return NULL; }
     return p->exe;
@@ -1768,7 +1923,7 @@ static void *tool_thread(void *x) {
     pthread_setname_np("tool");
     pthread_setspecific(g_tool_key, r);
     tool_enter_folder(r);
-    tool_trap_watch();
+    tool_trap_watch(NULL);
     pthread_once(&g_rl_once, tool_rl_install);
     pthread_cleanup_push(tool_thread_end, r);
     run_initializers(r->exe);
@@ -1819,6 +1974,25 @@ TlImage *tl_load_replaceable(const char *path, TlImage *replacing, char *err, si
     TlImage *im = g_procs[ns]->exe = load_library_in(path, ns, err, errlen);
     g_want_slot = 0;
     return im;
+}
+
+/* Whether a tool is at work now: a run, or a child a tool started, that has not ended. A copy left stuck stays listed
+   for good, so being listed is not enough. Tools that have all been silent, with none starting or ending, for 3 hours
+   (a server left waiting) no longer count, so they cannot keep the phone awake for ever. HENGE_TOOL_QUIET_CAP: that
+   time in seconds, 0 for no limit. */
+int tl_tool_running(void) {
+    int busy = 0;
+    pthread_mutex_lock(&g_tool_lock);
+    for (int i = 0; i < TL_MAX_NS && !busy; i++) busy = g_tool_runs[i] && !g_tool_runs[i]->ended;
+    for (TlToolChild *c = g_tool_children; c && !busy; c = c->next) busy = !c->done;
+    pthread_mutex_unlock(&g_tool_lock);
+    return busy;
+}
+int tl_tool_busy(void) {
+    const char *e = getenv("HENGE_TOOL_QUIET_CAP");
+    const uint64_t cap = e && e[0] ? strtoull(e, NULL, 10) : 3 * 3600;
+    if (cap && clock_gettime_nsec_np(CLOCK_MONOTONIC) - atomic_load(&g_tool_sign) > cap * 1000000000ull) return 0;
+    return tl_tool_running();
 }
 
 void tl_tool_stop(TlImage *tool) {
@@ -1876,6 +2050,28 @@ static void tool_zone_give(malloc_zone_t *old) {
     pthread_mutex_unlock(&g_tool_zone_lock);
 }
 
+/* A run's heap is destroyed when it ends. Not that of a program that drew with the GPU: Metal's and dispatch's late
+   callbacks may still reach objects MoltenVK left in it, which fits the crash on such a program's second start. Its heap,
+   thread keys and files stay, and only the pages it no longer uses go back. HENGE_TOOL_KEEP_ZONE=0 turns this off;
+   =1 keeps those of every run (a test: memory and thread keys then run out in time). */
+static int tool_keep_mode(void) {
+    const char *e = getenv("HENGE_TOOL_KEEP_ZONE");
+    return e && e[0] == '1' ? 1 : e && e[0] == '0' ? 0 : -1;
+}
+static malloc_zone_t **g_tool_retired; /* heaps kept for good (under g_tool_zone_lock) */
+static size_t g_tool_nretired;
+static void tool_zone_retire(TlToolRun *r, int relieve) {
+    if (relieve) malloc_zone_pressure_relief(r->zone, 0);
+    malloc_statistics_t st = {0};
+    malloc_zone_statistics(r->zone, &st);
+    pthread_mutex_lock(&g_tool_zone_lock);
+    malloc_zone_t **more = realloc(g_tool_retired, (g_tool_nretired + 1) * sizeof *more);
+    if (more) g_tool_retired = more, g_tool_retired[g_tool_nretired++] = r->zone;
+    const size_t n = g_tool_nretired;
+    pthread_mutex_unlock(&g_tool_zone_lock);
+    tl_log("kept the heap of %s (%zu MB in use), %d thread keys and its open files; %zu heaps kept", r->exe->path, st.size_in_use >> 20, r->nkeys, n);
+}
+
 static int tool_run_it(TlToolRun *r) {
     int ns = r->ns;
     r->zone = tool_zone_take();
@@ -1912,6 +2108,7 @@ static int tool_run_it(TlToolRun *r) {
         return code;
     }
     if (!rc) pthread_join(r->thread, NULL);
+    if (r->fault_stack) munmap(r->fault_stack, TOOL_FAULT_STACK);
     pthread_mutex_lock(&g_tool_lock);
     g_tool_runs[ns] = NULL;
     /* Children nobody waited for. */
@@ -1930,11 +2127,15 @@ static int tool_run_it(TlToolRun *r) {
             tl_log("let go %zu KB at %p-%p (tag %d)", r->maps[i].len >> 10, r->maps[i].at, (char *)r->maps[i].at + r->maps[i].len, r->maps[i].tag);
         munmap(r->maps[i].at, r->maps[i].len);
     }
-    struct stat st;
-    for (int fd = 3; fd < 1024; fd++)
-        if (r->fds[fd] && !fstat(fd, &st) && st.st_ino == r->fdino[fd]) close(fd); /* not another's that has its number now */
-    for (int i = 0; i < r->nkeys; i++) pthread_key_delete(r->keys[i]);
-    tool_zone_give(r->zone);
+    const int mode = tool_keep_mode();
+    if (mode == 1 || (mode < 0 && g_uses_gpu[ns])) tool_zone_retire(r, mode < 0);
+    else {
+        struct stat st;
+        for (int fd = 3; fd < 1024; fd++)
+            if (r->fds[fd] && !fstat(fd, &st) && st.st_ino == r->fdino[fd]) close(fd); /* not another's that has its number now */
+        for (int i = 0; i < r->nkeys; i++) pthread_key_delete(r->keys[i]);
+        tool_zone_give(r->zone);
+    }
     free(r->maps);
     free(r->exits);
     free(r->env);
@@ -1958,7 +2159,7 @@ static TlToolRun *tool_run_new(TlImage *tool) {
         }
     pthread_mutex_lock(&g_tool_lock);
     int ok = g_is_tool[ns] == 1 && !g_tool_runs[ns];
-    if (ok) g_tool_runs[ns] = r;
+    if (ok) g_tool_runs[ns] = r, tool_sign();
     pthread_mutex_unlock(&g_tool_lock);
     if (!ok) { free(r); return NULL; }
     return r;
@@ -2121,6 +2322,37 @@ static void tool_give(TlToolCopy *c) {
     c->busy = 0;
     pthread_cond_broadcast(&g_tool_cond);
     pthread_mutex_unlock(&g_tool_lock);
+}
+
+int tl_tool_list(char *out, size_t n) {
+    struct { int ns; char name[64]; const TlImage *im; } copy[TL_MAX_NS];
+    int ncopies = 0;
+    pthread_mutex_lock(&g_tool_lock);
+    for (TlToolCopy *c = g_tool_copies; c && ncopies < TL_MAX_NS; c = c->next) {
+        if (!c->im || c->im->ns <= 0 || !c->path || !c->path[0]) continue;
+        const char *s = strrchr(c->path, '/');
+        copy[ncopies].ns = c->im->ns, copy[ncopies].im = c->im;
+        snprintf(copy[ncopies++].name, sizeof copy[0].name, "%s", s ? s + 1 : c->path);
+    }
+    pthread_mutex_unlock(&g_tool_lock);
+    size_t at = 0;
+    int listed = 0;
+    if (n) out[0] = 0;
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < ncopies; i++) {
+        size_t bytes = 0; /* the tool and the libraries loaded into its namespace */
+        for (const TlImage *im = g_images; im; im = im->next)
+            if (im->ns == copy[i].ns) bytes += im->vmsize;
+        /* A program built here holds a whole slot, with room for its next build. */
+        const TlSlot *slot = &g_slot[copy[i].ns];
+        if (slot->at && copy[i].im->base >= slot->at && copy[i].im->base < slot->at + slot->size && slot->size > copy[i].im->vmsize)
+            bytes += slot->size - copy[i].im->vmsize;
+        const int k = snprintf(out + at, n - at, "%s\t%zu\n", copy[i].name, bytes);
+        if (k < 0 || (size_t)k >= n - at) { if (n > at) out[at] = 0; break; }
+        at += (size_t)k, listed++;
+    }
+    pthread_mutex_unlock(&g_lock);
+    return listed;
 }
 
 static int tool_is_clang(const char *path) {

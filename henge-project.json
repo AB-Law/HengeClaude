@@ -41,7 +41,8 @@
     "CoreVideo",
     "UniformTypeIdentifiers",
     "UIKit",
-    "SwiftUI"
+    "SwiftUI",
+    "WebKit"
   ],
   "libraries": [
     "kit/out/libhengevm.a",
@@ -91,7 +92,7 @@
       "audio"
     ],
     "UIApplicationSupportsIndirectInputEvents": true,
-    "CFBundleVersion": "101.207",
+    "CFBundleVersion": "101.220",
     "LSApplicationCategoryType": "public.app-category.developer-tools",
     "UIApplicationSceneManifest": {
       "UIApplicationSupportsMultipleScenes": false,

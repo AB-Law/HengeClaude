@@ -39,7 +39,7 @@ enum KeepAlive {
     static func start() {
         guard timer == nil else { return }
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in
-            MainActor.assumeIsolated { update(); MemoryRelief.tick() }
+            MainActor.assumeIsolated { update(); MemoryRelief.tick(); BuildNotice.tick() }
         }
         let center = NotificationCenter.default
         center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { note in
