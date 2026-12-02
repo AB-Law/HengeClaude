@@ -119,3 +119,12 @@
 - Mac, region use in the same test process (HENGE_TOOL_LINKEDIT=1 -> default), Command Line Tools binaries: after loading clang 157 -> 119 MB; after loading swift-frontend 215 -> 166 MB. Both ran --version. Claude Code 2.1.71 --version ran in test_tl_term both ways. test-tl-throw 0 failures; test_tl_glue as before.
 - Phone test: restart Foundry, build a sample project, read the "MB of the region in use" lines in henge.log; then the long build that used to end in 127.
 - Built on the Mac only, not run on the phone.
+
+## 101.212 (2026-12-02): a GPU program's heap is kept after its run
+- tl/loader: a namespace that loaded Metal, QuartzCore, IOSurface, MoltenVK or libvulkan (as a dependency or by dlopen) keeps its heap, thread keys and open files when a run ends; malloc_zone_pressure_relief returns unused pages. henge.log: "kept the heap of <path> (N MB in use) ...".
+- Only GPU libraries trigger it (decided 2026-12-02). FIX-PLAN.md also named any run that registered Objective-C; ld is loaded that way, so every link would have kept its heap.
+- Knob: HENGE_TOOL_KEEP_ZONE=0 turns it off; =1 keeps every run's heap (test only; no pressure relief). Set it in Settings > Engine options, then quit and reopen Foundry.
+- Hypothesis only: that this heap is why a MoltenVK program crashes on its second start.
+- Mac: test-tl-throw 0 failures at default (3 heaps kept: the runs of the test program that links Metal), =1 (196 kept) and =0 (none). test_tl_glue as before. No MoltenVK program was run.
+- Phone test: three starts of the MoltenVK program in one launch, with HENGE_TOOL_KEEP_ZONE=0 and again without it; read henge.log for "mvk-error" and "kept the heap". Then one normal build.
+- Built on the Mac only, not run on the phone.

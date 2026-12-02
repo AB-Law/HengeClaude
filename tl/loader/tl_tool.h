@@ -1736,7 +1736,7 @@ static TlImage *tool_load(const char *path, int own_objc, char *err, size_t errl
     char *argv[] = {(char *)path, NULL};
     TlProc *p = proc_new(0, argv, environ);
     if (!p) { set_err(err, errlen, "too many programs"); return NULL; }
-    g_is_tool[p->ns] = 1, g_no_objc[p->ns] = own_objc;
+    g_is_tool[p->ns] = 1, g_no_objc[p->ns] = own_objc, g_uses_gpu[p->ns] = 0;
     p->exe = load_library_in(path, p->ns, err, errlen);
     if (!p->exe) { g_procs[p->ns] = NULL; return NULL; }
     return p->exe;
@@ -1921,6 +1921,28 @@ static void tool_zone_give(malloc_zone_t *old) {
     pthread_mutex_unlock(&g_tool_zone_lock);
 }
 
+/* A run's heap is destroyed when it ends. Not that of a program that drew with the GPU: Metal's and dispatch's late
+   callbacks may still reach objects MoltenVK left in it, which fits the crash on such a program's second start. Its heap,
+   thread keys and files stay, and only the pages it no longer uses go back. HENGE_TOOL_KEEP_ZONE=0 turns this off;
+   =1 keeps those of every run (a test: memory and thread keys then run out in time). */
+static int tool_keep_mode(void) {
+    const char *e = getenv("HENGE_TOOL_KEEP_ZONE");
+    return e && e[0] == '1' ? 1 : e && e[0] == '0' ? 0 : -1;
+}
+static malloc_zone_t **g_tool_retired; /* heaps kept for good (under g_tool_zone_lock) */
+static size_t g_tool_nretired;
+static void tool_zone_retire(TlToolRun *r, int relieve) {
+    if (relieve) malloc_zone_pressure_relief(r->zone, 0);
+    malloc_statistics_t st = {0};
+    malloc_zone_statistics(r->zone, &st);
+    pthread_mutex_lock(&g_tool_zone_lock);
+    malloc_zone_t **more = realloc(g_tool_retired, (g_tool_nretired + 1) * sizeof *more);
+    if (more) g_tool_retired = more, g_tool_retired[g_tool_nretired++] = r->zone;
+    const size_t n = g_tool_nretired;
+    pthread_mutex_unlock(&g_tool_zone_lock);
+    tl_log("kept the heap of %s (%zu MB in use), %d thread keys and its open files; %zu heaps kept", r->exe->path, st.size_in_use >> 20, r->nkeys, n);
+}
+
 static int tool_run_it(TlToolRun *r) {
     int ns = r->ns;
     r->zone = tool_zone_take();
@@ -1975,11 +1997,15 @@ static int tool_run_it(TlToolRun *r) {
             tl_log("let go %zu KB at %p-%p (tag %d)", r->maps[i].len >> 10, r->maps[i].at, (char *)r->maps[i].at + r->maps[i].len, r->maps[i].tag);
         munmap(r->maps[i].at, r->maps[i].len);
     }
-    struct stat st;
-    for (int fd = 3; fd < 1024; fd++)
-        if (r->fds[fd] && !fstat(fd, &st) && st.st_ino == r->fdino[fd]) close(fd); /* not another's that has its number now */
-    for (int i = 0; i < r->nkeys; i++) pthread_key_delete(r->keys[i]);
-    tool_zone_give(r->zone);
+    const int mode = tool_keep_mode();
+    if (mode == 1 || (mode < 0 && g_uses_gpu[ns])) tool_zone_retire(r, mode < 0);
+    else {
+        struct stat st;
+        for (int fd = 3; fd < 1024; fd++)
+            if (r->fds[fd] && !fstat(fd, &st) && st.st_ino == r->fdino[fd]) close(fd); /* not another's that has its number now */
+        for (int i = 0; i < r->nkeys; i++) pthread_key_delete(r->keys[i]);
+        tool_zone_give(r->zone);
+    }
     free(r->maps);
     free(r->exits);
     free(r->env);

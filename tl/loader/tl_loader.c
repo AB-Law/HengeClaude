@@ -85,6 +85,7 @@ static TlImage *g_ns_main[TL_MAX_NS]; /* each namespace's executable */
 static _Atomic char g_is_tool[TL_MAX_NS]; /* namespaces of tools run again and again (tl_tool_run) */
 static int g_want_slot;                /* the program being loaded is to be replaceable */
 static char g_no_objc[TL_MAX_NS];      /* namespaces whose Objective-C is not registered (tl_load_replaceable) */
+static char g_uses_gpu[TL_MAX_NS];     /* namespaces that loaded something drawing with the GPU: their heap stays (tool_run_it) */
 typedef struct TlSlot { uint8_t *at; size_t size; uint8_t *data; } TlSlot; /* data: where the first segment after __TEXT goes */
 static TlSlot g_slot[TL_MAX_NS];
 static void *tool_lookup(const char *sym, int ns);
@@ -643,10 +644,20 @@ static int expand_path(TlImage *im, const char *in, char *out, size_t len) {
     return snprintf(out, len, "%s", in) < (int)len;
 }
 
+/* A library through which the system's GPU code gets hold of a program's objects. */
+static int is_gpu_library(const char *name) {
+    static const char *const marks[] = {"/Metal.framework/", "/QuartzCore.framework/", "/IOSurface.framework/", "MoltenVK", "libvulkan"};
+    for (size_t i = 0; i < sizeof marks / sizeof *marks; i++)
+        if (strstr(name, marks[i])) return 1;
+    return 0;
+}
+
 static int load_deps_of(TlImage *im, char *err, size_t errlen) {
+    if (im->ns >= 0 && im->ns < TL_MAX_NS && is_gpu_library(im->path)) g_uses_gpu[im->ns] = 1; /* one it dlopens */
     for (int i = 0; i < im->ndeps; i++) {
         TlDep *dep = &im->deps[i];
         const char *name = dep->install_name;
+        if (im->ns >= 0 && im->ns < TL_MAX_NS && is_gpu_library(name)) g_uses_gpu[im->ns] = 1;
         if (name[0] == '@') {
             char path[PATH_MAX];
             /* As for dyld, a library already loaded under that very name serves, wherever it was found: Xcode's
