@@ -111,3 +111,11 @@
 - Mac: test-tl-throw 0 failures (new fault cases, tests/tl/segv.c); with HENGE_TOOL_FAULTS=0 the test process dies with 139 at the first fault. The loader tests needed stand-ins for two Swift symbols to link at all. test_tl_glue: exit3 passes; the main run has 4 failures before and after, because tl/Makefile cannot link build/tlrun, so there is no test disk image. The arithmetic case is not tested.
 - Phone test: compile tests/tl/segv.c with clang in the terminal, run it three times (expect "terminated: ... memory ..." and exit 139, Foundry stays up), then a small autoconf ./configure without cross_compiling=yes.
 - Built on the Mac only, not run on the phone.
+
+## 101.211 (2026-12-02): __LINKEDIT left out of the executable region
+- tl/loader/tl_loader.c: when __LINKEDIT is an image's last segment, vmsize ends before it and neither mapping path maps it (the loader reads linkedit data from the file).
+- vmsize users checked: parse, map_segments and map_segments_aliased, the slot sizes, find_unwind, tl_image_containing, tl_image_size (log lines only), replacement (sets 0): fine. One side effect: in tool_take, a built program takes over the oldest slot only if that slot holds the new file's size + 5 MB; slots are now smaller than before by the old linkedit, so past 12 built programs a slot is taken over less often.
+- Knob: HENGE_TOOL_LINKEDIT=1 maps it as before.
+- Mac, region use in the same test process (HENGE_TOOL_LINKEDIT=1 -> default), Command Line Tools binaries: after loading clang 157 -> 119 MB; after loading swift-frontend 215 -> 166 MB. Both ran --version. Claude Code 2.1.71 --version ran in test_tl_term both ways. test-tl-throw 0 failures; test_tl_glue as before.
+- Phone test: restart Foundry, build a sample project, read the "MB of the region in use" lines in henge.log; then the long build that used to end in 127.
+- Built on the Mac only, not run on the phone.

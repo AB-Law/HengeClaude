@@ -53,6 +53,7 @@ struct TlImage {
     uint8_t *base;        /* where the mach header (start of __TEXT) is mapped */
     int64_t slide;        /* runtime address - vmaddr */
     uint64_t vmmin, vmsize;
+    int no_linkedit; /* __LINKEDIT is not mapped, and vmsize ends before it (parse) */
     TlSeg segs[TL_MAX_SEGS];
     int nsegs;
     TlDep deps[TL_MAX_DEPS];
@@ -337,7 +338,7 @@ static int parse(TlImage *im, char *err, size_t errlen) {
         set_err(err, errlen, "%s: unsupported Mach-O type %u", im->path, im->fmh->filetype);
         return -1;
     }
-    uint64_t lo = UINT64_MAX, hi = 0;
+    uint64_t lo = UINT64_MAX, hi = 0, others = 0, linkedit = UINT64_MAX;
     FOR_EACH_CMD(im, lc) {
         switch (lc->cmd) {
         case LC_SEGMENT_64: {
@@ -354,6 +355,8 @@ static int parse(TlImage *im, char *err, size_t errlen) {
             }
             if (s->vmsize && s->vmaddr < lo) lo = s->vmaddr;
             if (s->vmaddr + s->vmsize > hi) hi = s->vmaddr + s->vmsize;
+            if (!strcmp(g->name, "__LINKEDIT")) linkedit = s->vmaddr;
+            else if (s->vmaddr + s->vmsize > others) others = s->vmaddr + s->vmsize;
             break;
         }
         case LC_LOAD_DYLIB: case LC_LOAD_WEAK_DYLIB: case LC_REEXPORT_DYLIB: case LC_LOAD_UPWARD_DYLIB:
@@ -399,6 +402,12 @@ static int parse(TlImage *im, char *err, size_t errlen) {
         }
     }
     if (!im->nsegs || lo == UINT64_MAX) { set_err(err, errlen, "%s has no segments", im->path); return -1; }
+    /* Symbols, fixups and the exports trie are read from the file (im->slice), never from the mapped image, so
+       __LINKEDIT takes none of the executable region (42 MB of each copy of clang). Only when it comes last, as it
+       normally does. A program that walks its own symbol table through its mapped header would read whatever follows
+       it: HENGE_TOOL_LINKEDIT=1 maps it as before. */
+    const char *keep = getenv("HENGE_TOOL_LINKEDIT");
+    if (linkedit != UINT64_MAX && others > lo && linkedit >= others && !(keep && keep[0] == '1')) hi = others, im->no_linkedit = 1;
     im->vmmin = lo;
     im->vmsize = (hi - lo + TL_PAGE - 1) & ~(TL_PAGE - 1);
     return 0;
@@ -497,7 +506,7 @@ static int map_segments_aliased(TlImage *im, char *err, size_t errlen) {
     im->slide = (int64_t)((uint64_t)base - im->vmmin);
     for (int i = 0; i < im->nsegs; i++) {
         TlSeg *g = &im->segs[i];
-        if (!g->vmsize) continue;
+        if (!g->vmsize || (im->no_linkedit && !strcmp(g->name, "__LINKEDIT"))) continue;
         uint8_t *dst = (uint8_t *)(g->vmaddr + im->slide);
         uint64_t span = (g->vmsize + TL_PAGE - 1) & ~(TL_PAGE - 1);
         uint64_t copy = g->filesize < g->vmsize ? g->filesize : g->vmsize;
@@ -548,7 +557,7 @@ static int map_segments(TlImage *im, char *err, size_t errlen) {
     im->slide = (int64_t)((uint64_t)base - im->vmmin);
     for (int i = 0; i < im->nsegs; i++) {
         TlSeg *g = &im->segs[i];
-        if (!g->vmsize) continue;
+        if (!g->vmsize || (im->no_linkedit && !strcmp(g->name, "__LINKEDIT"))) continue;
         uint8_t *dst = (uint8_t *)(g->vmaddr + im->slide);
         uint64_t span = (g->vmsize + TL_PAGE - 1) & ~(TL_PAGE - 1);
         uint64_t copy = g->filesize < g->vmsize ? g->filesize : g->vmsize;
