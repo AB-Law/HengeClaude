@@ -15,6 +15,7 @@
 #include <copyfile.h>
 #include <stdatomic.h>
 #include <dirent.h>
+#include <time.h>
 
 typedef struct TlToolExit { void (*fn)(void *); void *arg; } TlToolExit;
 typedef struct TlToolMap { void *at; size_t len; int tag; unsigned obj; } TlToolMap;   /* obj: the VM object behind it when mapped */   /* tag: its VM tag (anonymous), 0 = a file's */
@@ -297,12 +298,48 @@ static int tool_own_throw(void) {
     }
     return 0;
 }
+/* The last runs that ended in "terminated: …", for the app to show without reading henge.log. */
+#define TL_FAILURES 20
+static struct { time_t at; int code; char tool[64], line[640]; } g_failures[TL_FAILURES];
+static unsigned g_nfailures; /* ever */
+static pthread_mutex_t g_failure_lock = PTHREAD_MUTEX_INITIALIZER;
+static void tool_failed(const TlToolRun *r, const char *why, int code) {
+    const char *s = strrchr(r->exe->path, '/');
+    pthread_mutex_lock(&g_failure_lock);
+    __typeof__(g_failures[0]) *f = &g_failures[g_nfailures++ % TL_FAILURES];
+    f->at = time(NULL), f->code = code;
+    snprintf(f->tool, sizeof f->tool, "%s", s ? s + 1 : r->exe->path);
+    snprintf(f->line, sizeof f->line, "%s", why);
+    size_t n = strlen(f->line);
+    while (n && f->line[n - 1] == '\n') f->line[--n] = 0;
+    for (char *p = f->line; *p; p++)
+        if (*p == '\n' || *p == '\r') *p = ' ';
+    pthread_mutex_unlock(&g_failure_lock);
+}
+int tl_tool_failures(char *out, size_t n) {
+    size_t at = 0;
+    int listed = 0;
+    if (n) out[0] = 0;
+    pthread_mutex_lock(&g_failure_lock);
+    for (unsigned i = 0; i < TL_FAILURES && i < g_nfailures; i++) { /* newest first */
+        const __typeof__(g_failures[0]) *f = &g_failures[(g_nfailures - 1 - i) % TL_FAILURES];
+        struct tm t;
+        char when[32] = "";
+        if (localtime_r(&f->at, &t)) strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S", &t);
+        const int k = snprintf(out + at, n - at, "%s  %s  exit %d\n%s\n", when, f->tool, f->code, f->line);
+        if (k < 0 || (size_t)k >= n - at) { if (n > at) out[at] = 0; break; }
+        at += (size_t)k, listed++;
+    }
+    pthread_mutex_unlock(&g_failure_lock);
+    return listed;
+}
 static void tool_say_uncaught(TlToolRun *r, const char *what) {
     char why[640];
     int n = snprintf(why, sizeof why, "terminated: an exception was not caught%s%s%s\n", what[0] ? ": " : "", what,
                      tl_tool_away ? " (Henge is in the background, where iOS gives it no GPU)" : "");
     if (n >= (int)sizeof why) n = sizeof why - 1;
     tl_log("%s: %.*s", r->exe->path, n - 1, why);
+    tool_failed(r, why, 134);
     tool_text_to(r, 2, why, (size_t)n);
 }
 /* Where the exception came from, as library+offset: what a report needs, without any path. */
@@ -397,6 +434,7 @@ static void tool_trapped(unsigned long insn) {
                      tl_tool_away ? " (Henge is in the background, where iOS gives it no GPU)" : "");
     if (n >= (int)sizeof why) n = sizeof why - 1;
     tl_log("%s: %.*s", r->exe->path, n - 1, why);
+    tool_failed(r, why, 133);
     tool_text_to(r, 2, why, (size_t)n);
     void *here[40];
     tool_say_stack(r, "trapped at", here, backtrace(here, 40));
@@ -457,6 +495,7 @@ static void tool_faulted(unsigned long sig, unsigned long addr, void *stack) {
     n += snprintf(why + n, sizeof why - n, "%s\n", tl_tool_away ? " (Henge is in the background, where iOS gives it no GPU)" : "");
     if (n >= (int)sizeof why) n = sizeof why - 1;
     tl_log("%s: %.*s", r->exe->path, n - 1, why);
+    tool_failed(r, why, code);
     tool_text_to(r, 2, why, (size_t)n);
     tool_say_stack(r, "faulted at", here, nhere);
     if (!r->keeps && pthread_equal(pthread_self(), r->thread)) {
@@ -1941,16 +1980,19 @@ TlImage *tl_load_replaceable(const char *path, TlImage *replacing, char *err, si
    for good, so being listed is not enough. Tools that have all been silent, with none starting or ending, for 3 hours
    (a server left waiting) no longer count, so they cannot keep the phone awake for ever. HENGE_TOOL_QUIET_CAP: that
    time in seconds, 0 for no limit. */
-int tl_tool_busy(void) {
-    const char *e = getenv("HENGE_TOOL_QUIET_CAP");
-    const uint64_t cap = e && e[0] ? strtoull(e, NULL, 10) : 3 * 3600;
-    if (cap && clock_gettime_nsec_np(CLOCK_MONOTONIC) - atomic_load(&g_tool_sign) > cap * 1000000000ull) return 0;
+int tl_tool_running(void) {
     int busy = 0;
     pthread_mutex_lock(&g_tool_lock);
     for (int i = 0; i < TL_MAX_NS && !busy; i++) busy = g_tool_runs[i] && !g_tool_runs[i]->ended;
     for (TlToolChild *c = g_tool_children; c && !busy; c = c->next) busy = !c->done;
     pthread_mutex_unlock(&g_tool_lock);
     return busy;
+}
+int tl_tool_busy(void) {
+    const char *e = getenv("HENGE_TOOL_QUIET_CAP");
+    const uint64_t cap = e && e[0] ? strtoull(e, NULL, 10) : 3 * 3600;
+    if (cap && clock_gettime_nsec_np(CLOCK_MONOTONIC) - atomic_load(&g_tool_sign) > cap * 1000000000ull) return 0;
+    return tl_tool_running();
 }
 
 void tl_tool_stop(TlImage *tool) {
@@ -2280,6 +2322,37 @@ static void tool_give(TlToolCopy *c) {
     c->busy = 0;
     pthread_cond_broadcast(&g_tool_cond);
     pthread_mutex_unlock(&g_tool_lock);
+}
+
+int tl_tool_list(char *out, size_t n) {
+    struct { int ns; char name[64]; const TlImage *im; } copy[TL_MAX_NS];
+    int ncopies = 0;
+    pthread_mutex_lock(&g_tool_lock);
+    for (TlToolCopy *c = g_tool_copies; c && ncopies < TL_MAX_NS; c = c->next) {
+        if (!c->im || c->im->ns <= 0 || !c->path || !c->path[0]) continue;
+        const char *s = strrchr(c->path, '/');
+        copy[ncopies].ns = c->im->ns, copy[ncopies].im = c->im;
+        snprintf(copy[ncopies++].name, sizeof copy[0].name, "%s", s ? s + 1 : c->path);
+    }
+    pthread_mutex_unlock(&g_tool_lock);
+    size_t at = 0;
+    int listed = 0;
+    if (n) out[0] = 0;
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < ncopies; i++) {
+        size_t bytes = 0; /* the tool and the libraries loaded into its namespace */
+        for (const TlImage *im = g_images; im; im = im->next)
+            if (im->ns == copy[i].ns) bytes += im->vmsize;
+        /* A program built here holds a whole slot, with room for its next build. */
+        const TlSlot *slot = &g_slot[copy[i].ns];
+        if (slot->at && copy[i].im->base >= slot->at && copy[i].im->base < slot->at + slot->size && slot->size > copy[i].im->vmsize)
+            bytes += slot->size - copy[i].im->vmsize;
+        const int k = snprintf(out + at, n - at, "%s\t%zu\n", copy[i].name, bytes);
+        if (k < 0 || (size_t)k >= n - at) { if (n > at) out[at] = 0; break; }
+        at += (size_t)k, listed++;
+    }
+    pthread_mutex_unlock(&g_lock);
+    return listed;
 }
 
 static int tool_is_clang(const char *path) {

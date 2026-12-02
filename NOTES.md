@@ -153,3 +153,49 @@
 - Mac: test-tl-throw 0 failures, 5 runs of 5 (new: deep, deepthread, queue, blocks, quiet cases). Before the fixes the deep case killed the process; with the port restore removed the port check fails (60 left). tl_loader.c compiles for arm64 iOS. test_tl_glue as before.
 - iOS simulator: the same tests with simctl spawn, 0 failures, 2 runs of 2. The app, rebuilt from the scratch copy as in the entry above (rebuild its libhengetl.a too, not only the app: a first try ran the old loader and died on the deep case in tool_faulted): a stand-in program ran segv with no argument, deep, deepthread, queue and again none; each ended with 139 and the app stayed up. The simulator needed two restarts on the way (it had stopped launching any app).
 - Built on the Mac only, not run on the phone. Phone test: as 101.210, plus a deeply recursive program (tests/tl/segv.c with the argument deep).
+
+## 101.215 (2026-12-02): open the built IPA in the signing app
+- New ios/Henge/BuiltApps.swift: after a good build, "Open in…" in a bar under the terminal's title bar and in a card on the Claude tab; it shows the share sheet with the IPA. The last IPA is remembered across restarts. Foundry still never signs or installs.
+- New tool share_ipa: only shows that sheet. ProjectBuilder.ipa says what the last build wrote; ToolHooks (ToolServer.swift) is how tools reach the screen.
+- Mac: make build/test_project ok; a scratch harness built a ready-made kit project and called share_ipa before and after (refused, then shown); all of the app's Swift type-checks against the iOS simulator SDK.
+- Phone test: build the sample app, tap Open in…, pick the signer, and check that it receives the file. Also ask Claude to "open it in my signer".
+- Built on the Mac only, not run on the phone.
+
+## 101.216 (2026-12-02): prototype first
+- The project_help text (ios/Henge/ProjectTools.swift) tells Claude: for a new app or screen, describe the screens, make a prototype and get approval before writing Swift; not for logic-only work, tools and small fixes.
+- Mac: make build/test_project ok. How Claude follows it was not tried.
+- Phone test: ask for "a habit tracker app" and check that Claude stops at a prototype and asks.
+- Built on the Mac only, not run on the phone.
+
+## 101.217 (2026-12-02): HTML prototype viewer
+- New tool show_prototype and ios/Henge/PrototypeViewer.swift: <project>/prototype/index.html full screen under a bar with Close, Reload and Looks good; also a Prototype card on the Claude tab. project_help gained the layout and a starter ios.css.
+- Looks good types "The prototype of <name> is approved: build it." into Claude's prompt without return (the person presses it), so a tap can never answer a question Claude is asking.
+- ios/Henge/PrototypeRules.swift: only the prototype folder's files; a content block list stops everything from the network, the view refuses to go elsewhere, WebRTC is removed, and nothing is shown if the list cannot be made.
+- "WebKit" added to henge-project.json's frameworks.
+- Mac: a real WKWebView with PrototypeRules and a local server: no request arrived with the rules, ten without them; local script and style loaded, reload showed an edit. This found the first page being refused over /private spelled two ways; fixed. A scratch harness checked show_prototype, also with links leading out of the project. Type-check as before.
+- Phone test: a 3-screen prototype: open it, tap between screens, change a colour through Claude, Reload, then Looks good and return. Check that WebKit links in the build made on the phone.
+- Built on the Mac only, not run on the phone.
+
+## 101.218 (2026-12-02): region and memory meter
+- tl/loader: tl_region_used, tl_region_size and tl_tool_list (the loaded tool copies with their share of the region, a built program's whole slot counted); henge_tl_* wrappers for Swift.
+- ios/Henge/RegionMeter.swift: a thin gauge under the terminal's title bar, "Code used/size MB · Memory left", read every 2 s while the terminal is on screen, amber over 85%; a tap lists what is loaded and "Everything else" (the terminal's program, dylibs outside tool copies).
+- No off switch: it only reads.
+- Mac: test-tl-throw 0 failures with a new region check (88 of 1184 MB, 11 copies listed); tl_loader.c compiles for arm64 iOS; type-check as before.
+- Phone test: run a build and watch it climb; the number matches henge.log's "MB of the region in use".
+- Built on the Mac only, not run on the phone.
+
+## 101.219 (2026-12-02): notification when a background build ends
+- ios/Henge/BuildNotice.swift: with Foundry in the background, a local notification when a build ends ("Build finished: X.ipa" / "Build failed: N errors", counted in the clipped log), when run_command, download or the GitHub tools end after more than 30 s, and when tool runs the terminal's program started itself (a make from Claude's shell) end after more than 30 s. A tap opens the terminal.
+- Permission is asked the first time it would be used: when the first build starts, or a run passes 30 s, with Foundry on screen (iOS cannot ask from the background). Turning notifications off in iOS Settings is the off switch.
+- tl_tool.h: tl_tool_running, tl_tool_busy without the 3-hour quiet cap; the notice uses it, so silence is not reported as an end.
+- Needs Settings > Keep Foundry awake: suspended, nothing runs and nothing is posted.
+- Mac: test-tl-throw 0 failures (quiet check extended); the scratch harness checked what the build tools report and the notification's words; type-check as before. No notification was posted or tapped.
+- Phone test: start a long build, allow notifications, lock the screen, wait for the notification and tap it. Again with a long make from Claude's shell.
+- Built on the Mac only, not run on the phone.
+
+## 101.220 (2026-12-02): recent failures
+- tl_tool.h keeps the last 20 "terminated: …" lines (tool, exit code, time) as tool_faulted, tool_trapped and uncaught exceptions write them; their wording is unchanged. tl_tool_failures reads them.
+- ios/Henge/Failures.swift: "Recent failures" with Copy, reached from a red warning with the count in the terminal's gauge (shown once something failed) and from the gauge's sheet. The list lasts until Foundry is quit.
+- Mac: test-tl-throw 0 failures (new: the list, newest first, a short buffer, and a trap case in tests/tl/segv.c); tl_loader.c compiles for arm64 iOS; make build/test_project ok; type-check as before.
+- Phone test: run tests/tl/segv.c built in the terminal, open Recent failures, Copy, paste into Claude.
+- Built on the Mac only, not run on the phone.

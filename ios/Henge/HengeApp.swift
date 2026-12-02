@@ -116,6 +116,7 @@ struct RootView: View {
         }
         .onChange(of: jit.attachGeneration) { _ in JITBootstrap.prewarm() } // the built-in helper attached
         .onChange(of: showDevTab) { on in if !on && tab == .dev { tab = .claude } }
+        .onReceive(TerminalOpener.shared.$asked) { if $0 { tab = .claude } }
         .onReceive(NotificationCenter.default.publisher(for: ChatLink.notice)) { note in
             chatLink = note.userInfo?["link"] as? ChatLink
         }

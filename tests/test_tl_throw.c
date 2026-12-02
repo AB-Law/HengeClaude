@@ -92,15 +92,40 @@ static void quiet(void) {
     sleep(1);
     const int early = henge_tl_tool_busy();
     usleep(2300000);
-    const int late = henge_tl_tool_busy();
+    const int late = henge_tl_tool_busy(), running = henge_tl_tool_running();
     setenv("HENGE_TOOL_QUIET_CAP", "0", 1);
     const int uncapped = henge_tl_tool_busy();
     void *rc;
     pthread_join(t, &rc);
     unsetenv("HENGE_TOOL_QUIET_CAP");
-    const int ok = early == 1 && late == 0 && uncapped == 1 && !rc;
+    const int ok = early == 1 && late == 0 && running == 1 && uncapped == 1 && !rc && !henge_tl_tool_running();
     fprintf(stderr, "%s quiet cap: busy %d at 1 s, %d past the cap, %d with no cap\n", ok ? "ok  " : "FAIL", early, late, uncapped);
     failures += !ok;
+}
+/* The gauge's numbers: part of the region is taken, and the tools that ran are listed with their share of it. */
+static void region(void) {
+    char list[4096], little[8];
+    const size_t used = henge_tl_region_used(), size = henge_tl_region_size();
+    const int n = henge_tl_tool_list(list, sizeof list), none = henge_tl_tool_list(little, sizeof little);
+    size_t sum = 0;
+    for (const char *p = list; (p = strchr(p, '\t')); p++) sum += strtoull(p + 1, NULL, 10);
+    const int ok = used && used <= size && n >= 2 && strstr(list, "tl-segv\t") && strstr(list, "tl-throw\t") && sum && sum <= used && !none && !little[0];
+    fprintf(stderr, "%s region: %zu of %zu MB, %d tools with %zu KB\n", ok ? "ok  " : "FAIL", used >> 20, size >> 20, n, sum >> 10);
+    if (!ok) failures++, fprintf(stderr, "%s\n", list);
+}
+/* The runs that ended badly are kept, newest first, 20 of the many above; a short buffer gets whole ones only. */
+static void trap(void) {
+    const char *argv[] = {args[3], "trap", NULL}, *env[] = {NULL};
+    nsaid = 0, said[0] = 0;
+    const int rc = henge_tl_tool_run(args[3], 2, argv, env, "/private/tmp", output, NULL);
+    static char list[32768], little[200];
+    const int n = henge_tl_tool_failures(list, sizeof list), few = henge_tl_tool_failures(little, sizeof little);
+    const char *second = strstr(list, "  tl-segv  exit 133\nterminated: the tool hit a trap");
+    const int ok = rc == 133 && n == 20 && second && second - list < 24 && strstr(list, "exit 139\nterminated: the program ran out of stack") &&
+                   strstr(list, "exit 134\nterminated: an exception was not caught: from the main queue\n") &&
+                   !strstr(list, "from noexcept") && few >= 1 && few < n && little[strlen(little) - 1] == '\n';
+    fprintf(stderr, "%s failures kept: %d (trap %d)\n", ok ? "ok  " : "FAIL", n, rc);
+    if (!ok) failures++, fprintf(stderr, "%s\n", list);
 }
 static atomic_int main_alive;
 static void *tests(void *x) {
@@ -142,6 +167,8 @@ static void *tests(void *x) {
     ports_left();
     quiet();
     run("none", 0, "end");
+    region();
+    trap();
     /* Busy during a run, not after: also not for the copy the fault on another thread left stuck. */
     if (!atomic_load(&busy_seen) || henge_tl_tool_busy()) failures++, fprintf(stderr, "FAIL busy: during %d, after %d\n", atomic_load(&busy_seen), henge_tl_tool_busy());
     else fprintf(stderr, "ok   busy\n");

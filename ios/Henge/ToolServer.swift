@@ -181,6 +181,42 @@ final class ToolServer {
     }
 }
 
+/// A build, or another tool that can take long, as it ended.
+struct ToolJob {
+    var tool: String, ok: Bool, text: String, seconds: Double
+    /// What a build wrote.
+    var ipa: URL?
+    /// The tools that can take long, besides build.
+    static let long: Set<String> = ["run_command", "download", "github_download", "github_save"]
+
+    /// What to say to someone who is not looking; nil: not worth it. A build always is, another after 30 s.
+    var notice: (title: String, body: String)? {
+        let took = seconds < 90 ? "\(Int(seconds.rounded())) s" : "\(Int((seconds / 60).rounded())) min"
+        if tool == "build" {
+            if ok { return (ipa.map { "Build finished: \($0.lastPathComponent)" } ?? "Build finished", "It took \(took).") }
+            let errors = text.components(separatedBy: "\n").filter { $0.contains("error:") }.count
+            return (errors == 0 ? "Build failed" : "Build failed: \(errors) error\(errors == 1 ? "" : "s")", "After \(took).")
+        }
+        guard seconds > 30 else { return nil }
+        let what = tool == "run_command" ? "Command" : tool.hasSuffix("save") ? "GitHub save" : "Download"
+        return ("\(what) \(ok ? "finished" : "failed")", "After \(took).")
+    }
+}
+
+/// What the tools may tell the app or put on its screen; the tests give none. Showing is all they do: nothing is
+/// sent or opened until the person taps.
+struct ToolHooks {
+    /// A build wrote this IPA.
+    var built: (URL) -> Void = { _ in }
+    /// Shows "Open in…" for an IPA. Nil: shown; else why not.
+    var share: ((URL) -> String?)?
+    /// Shows a project's prototype full screen. Nil: shown; else why not.
+    var prototype: ((_ project: URL) -> String?)?
+    /// A build or another tool that can take long starts; and how it ended.
+    var began: (_ tool: String) -> Void = { _ in }
+    var ended: (ToolJob) -> Void = { _ in }
+}
+
 /// The tools themselves, for the projects in one folder.
 enum ProjectTools {
     static func projects(in folder: URL) -> [URL] {
@@ -192,18 +228,31 @@ enum ProjectTools {
         if let n = a["project"] as? String { return all.first { $0.lastPathComponent == n } }
         return all.count == 1 ? all[0] : nil
     }
+    /// A project's prototype: its folder and first page, both really inside the project. Nil: there is none.
+    static func prototype(of project: URL) -> (folder: URL, page: URL)? {
+        guard let root = inside("", project), let folder = inside("prototype", project), folder.path == root.path + "/prototype",
+              let page = inside("prototype/index.html", project), page.path.hasPrefix(folder.path + "/"),
+              FileManager.default.fileExists(atPath: page.path) else { return nil }
+        return (folder, page)
+    }
+    /// The folders of the projects folder that have one: a prototype comes before there is a henge-project.json.
+    static func prototypes(in folder: URL) -> [URL] {
+        let all = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        return all.filter { $0.lastPathComponent != "Toolchain" && prototype(of: $0) != nil }.sorted { $0.path < $1.path }
+    }
     static func missing(_ folder: URL) -> String {
         let names = projects(in: folder).map(\.lastPathComponent)
         return names.isEmpty ? "No project in \(folder.path): one is a folder with a henge-project.json (project_help)." : "Name the project: \(names.joined(separator: ", "))."
     }
 
     static func make(folder: URL, home: URL, token: @escaping () -> String?, run: @escaping ProjectBuilder.RunTool,
-                     program: @escaping ProgramRunner.Start, stop: @escaping () -> Void, stopTools: @escaping (String) -> Void, shared: URL? = nil, log: @escaping (String) -> Void) -> [ToolServer.Tool] {
+                     program: @escaping ProgramRunner.Start, stop: @escaping () -> Void, stopTools: @escaping (String) -> Void, shared: URL? = nil,
+                     hooks: ToolHooks = ToolHooks(), log: @escaping (String) -> Void) -> [ToolServer.Tool] {
         let one = NSLock()
         let tools = folder.appendingPathComponent("Toolchain")
         let runner = ProgramRunner(start: program, stop: stop, tools: tools)
         let shell = Shell(tools: tools, home: home, run: run, stop: stopTools)
-        return [
+        let all: [ToolServer.Tool] = [
             .init(name: "build", about: "Compile what changed in the project, link it and pack the unsigned iPhone app (IPA). Returns the compiler's errors.",
                   inputs: [("project", "string", "The project folder's name; not needed when there is only one")]) { a in
                 // xcodebuild (devtools.py) names the folder. One of a project's own commands would wait for its own build.
@@ -218,9 +267,42 @@ enum ProjectTools {
                 // A kit may hold a program that needs the memory a second compiler would take.
                 b.lanes = FileManager.default.fileExists(atPath: p.appendingPathComponent("henge-build.json").path) ? 1 : 3
                 b.shell = { shell.run($0, in: p, timeout: 3600) }
+                hooks.began("build")
+                let start = Date()
                 let r = b.build { log("build: \($0)") }
                 log(r.text.components(separatedBy: "\n")[0])
+                if r.ok, let ipa = b.ipa { hooks.built(ipa) }
+                hooks.ended(ToolJob(tool: "build", ok: r.ok, text: r.text, seconds: Date().timeIntervalSince(start), ipa: b.ipa))
                 return r
+            },
+            .init(name: "share_ipa", about: "Show the user the share sheet (Open in…) for the project's built IPA, so they can hand it to their signing app. It only shows the sheet: they choose and tap, and nothing is sent by this. Offer it, or call it when they ask, after a build.",
+                  inputs: [("project", "string", "The project folder's name; not needed when there is only one")]) { a in
+                guard let p = pick(a, in: folder) else { return (false, missing(folder)) }
+                let plan: ProjectBuilder.Plan
+                do { plan = try ProjectBuilder.anyPlan(in: p, tools: tools) }
+                catch let e as ProjectMaker.Failure { return (false, e.text) } catch { return (false, "The project cannot be read: \(error.localizedDescription)") }
+                if plan.bundle == false { return (false, "This project is a tool, not an app: it has no IPA.") }
+                let path = ProjectBuilder(root: p, run: run).full(plan.ipa)
+                guard let ipa = inside(path, folder), FileManager.default.fileExists(atPath: ipa.path) else { return (false, "There is no IPA yet: build it first.") }
+                guard let share = hooks.share else { return (false, "There is no screen to show it on here.") }
+                if let why = share(ipa) { return (false, why) }
+                return (true, "The share sheet for \(ipa.lastPathComponent) is on the user's screen. Whether they pass it on is not known.")
+            },
+            .init(name: "show_prototype", about: "Show a project's prototype (prototype/index.html: pages of plain HTML, CSS and JavaScript in that folder, no network) full screen on the phone, for the user to tap through before any Swift is written. They can reload it after your edits, close it, or tap Looks good, which types a line into your prompt for them to send. It only shows it: wait for their answer.",
+                  inputs: [("project", "string", "The project folder's name; not needed when only one has a prototype")]) { a in
+                let all = prototypes(in: folder)
+                let p: URL
+                if let n = a["project"] as? String {
+                    guard let named = all.first(where: { $0.lastPathComponent == n }) else { return (false, "\(n) has no prototype: write \(n)/prototype/index.html first (project_help).") }
+                    p = named
+                } else {
+                    if all.isEmpty { return (false, "No project has a prototype: write prototype/index.html in the project's folder first (project_help).") }
+                    if all.count > 1 { return (false, "Name the project: \(all.map(\.lastPathComponent).joined(separator: ", ")).") }
+                    p = all[0]
+                }
+                guard let show = hooks.prototype else { return (false, "There is no screen to show it on here.") }
+                if let why = show(p) { return (false, why) }
+                return (true, "The prototype of \(p.lastPathComponent) is on the user's screen. Wait for what they say about it.")
             },
             .init(name: "project_help", about: "How to make a project (an iPhone app or a program) here: the format of henge-project.json, what is in the toolchain, what works and what does not. Read it before starting or porting a project.", inputs: []) { _ in (true, help) },
             .init(name: "run_command", about: "Run a shell command line (a small POSIX-like shell: pipes, && || ;, redirection, if/for/while, $(...)) in a folder of the projects. Has clang, clang++, ld, ar, cmake, ninja, python3, the built-in cp mv rm mkdir ls cat head tail wc echo test, and any program built here (./build/x). Also the names in $HENGE_TOOLS/bin/devtools.names (grep, sed, awk, find, make, tar, curl, git, xcodebuild, xcrun and more: Foundry's own, with the common options). Returns its output and exit code; the whole output is in .henge-output.txt.",
@@ -296,6 +378,15 @@ enum ProjectTools {
                 return (true, out.isEmpty ? "Nothing matches." : out.joined(separator: "\n"))
             },
         ]
+        return all.map { t in
+            guard ToolJob.long.contains(t.name) else { return t }
+            return .init(name: t.name, about: t.about, inputs: t.inputs) { a in
+                hooks.began(t.name)
+                let start = Date(), r = t.call(a)
+                hooks.ended(ToolJob(tool: t.name, ok: r.ok, text: r.text, seconds: Date().timeIntervalSince(start)))
+                return r
+            }
+        }
     }
 
     /// A place in the projects folder, never outside it.

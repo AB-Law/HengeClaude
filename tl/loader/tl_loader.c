@@ -1760,6 +1760,9 @@ int tl_run_main(TlImage *exe, int argc, const char **argv, const char **envp) {
 
 void *tl_image_base(const TlImage *im) { return im->base; }
 size_t tl_image_size(const TlImage *im) { return im->vmsize; }
+/* Read without a lock: a number for a gauge, as the "MB of the region" lines say it. */
+size_t tl_region_used(void) { return g_host ? g_host->used : 0; }
+size_t tl_region_size(void) { return g_host ? g_host->size : 0; }
 const char *tl_image_path(const TlImage *im) { return im->path; }
 void *tl_image_symbol(TlImage *im, const char *sym) {
     int found = 0;

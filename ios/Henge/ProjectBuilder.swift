@@ -64,6 +64,8 @@ final class ProjectBuilder {
     var lanes = 1
     /// A shell command in the project's folder.
     var shell: ((String) -> (code: Int32, output: String))?
+    /// The IPA the last `build` wrote; nil when it failed or there is none.
+    private(set) var ipa: URL?
 
     init(root: URL, run: @escaping RunTool) {
         self.root = root.resolvingSymlinksInPath()
@@ -146,6 +148,7 @@ final class ProjectBuilder {
     /// The whole build; `progress` gets a line per step. Returns whether it worked and what to tell.
     func build(progress: (String) -> Void = { _ in }) -> (ok: Bool, text: String) {
         let began = Date()
+        ipa = nil
         let plan: Plan
         do { plan = try Self.anyPlan(in: root, tools: tools) }
         catch let e as ProjectMaker.Failure { return (false, "BUILD FAILED: \(e.text)") }
@@ -249,6 +252,7 @@ final class ProjectBuilder {
             try StoredZip.pack(folder: full(plan.app), inside: "Payload/" + (plan.app as NSString).lastPathComponent, executable: program, to: full(plan.ipa))
         } catch let e as ProjectMaker.Failure { return (false, "BUILD FAILED: \(e.text)")
         } catch { return (false, "BUILD FAILED: the IPA could not be written: \(error.localizedDescription)") }
+        ipa = URL(fileURLWithPath: full(plan.ipa))
         return (true, "BUILD OK in \(took()): \(compiled) file(s) compiled, unsigned IPA at \(plan.ipa)\n" + Self.clip(log))
     }
 

@@ -11,7 +11,7 @@ enum DevTools {
         TerminalSession.setupTools()
         let all = ProjectTools.make(folder: TerminalSession.projects, home: TerminalSession.home, token: { GitHubToken.read() },
                                     run: TerminalSession.runTool, program: TerminalSession.runProgram,
-                                    stop: { henge_tl_program_stop() }, stopTools: { henge_tl_tool_stop($0) }, shared: Sharing.folder) {
+                                    stop: { henge_tl_program_stop() }, stopTools: { henge_tl_tool_stop($0) }, shared: Sharing.folder, hooks: .app) {
             HengeLog.log("macapps", "dev: \($0)")
         }
         let m = Dictionary(all.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })

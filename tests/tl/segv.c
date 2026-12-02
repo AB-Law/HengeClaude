@@ -1,5 +1,5 @@
 /* A tool that reads or writes memory it does not have: it ends, the app does not (test_tl_throw). Also a phone test:
-   build it in the terminal and run it a few times. segv [thread | bus | deep | deepthread | queue | blocks | quiet] */
+   build it in the terminal and run it a few times. segv [thread | bus | deep | deepthread | queue | blocks | quiet | trap] */
 #include <dispatch/dispatch.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -48,6 +48,8 @@ int main(int argc, char **argv) {
     } else if (argc > 1 && !strcmp(argv[1], "quiet")) {
         sleep(4); /* at work, saying nothing */
         puts("end");
+    } else if (argc > 1 && !strcmp(argv[1], "trap")) {
+        __builtin_trap();
     } else bad(NULL);
     return 0;
 }

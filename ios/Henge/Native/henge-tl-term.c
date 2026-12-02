@@ -625,5 +625,10 @@ int henge_tl_program_run(const char *path, const char *argv0, const char *entry,
 void henge_tl_program_stop(void) { if (program) tl_tool_stop(program); }
 void henge_tl_tool_stop(const char *cwd) { tl_tool_stop_in(cwd); }
 int henge_tl_tool_busy(void) { return tl_tool_busy(); }
+int henge_tl_tool_running(void) { return tl_tool_running(); }
+int henge_tl_tool_failures(char *out, size_t n) { return tl_tool_failures(out, n); }
+size_t henge_tl_region_used(void) { return tl_region_used(); }
+size_t henge_tl_region_size(void) { return tl_region_size(); }
+int henge_tl_tool_list(char *out, size_t n) { return tl_tool_list(out, n); }
 extern int tl_tool_away;
 void henge_tl_tool_away(int away) { tl_tool_away = away; }

@@ -72,6 +72,16 @@ void henge_tl_program_stop(void);
 void henge_tl_tool_stop(const char *cwd);
 /* Whether a tool or a tool's child is running now (KeepAlive). */
 int henge_tl_tool_busy(void);
+/* The same, also for one that has been silent for hours (BuildNotice: silence is not an end). */
+int henge_tl_tool_running(void);
+/* The last tool runs that crashed, trapped or threw (20 at most), newest first, into out; their number. */
+int henge_tl_tool_failures(char *out, size_t n);
+/* The region programs are loaded into: bytes taken (given back only by a restart) and its size, 0 before the
+   terminal's program is loaded. */
+size_t henge_tl_region_used(void);
+size_t henge_tl_region_size(void);
+/* The loaded tools, a "name\tbytes\n" each, into out; their number. */
+int henge_tl_tool_list(char *out, size_t n);
 /* Whether Henge is in the background: said with the exception that ended a program. */
 void henge_tl_tool_away(int away);
 

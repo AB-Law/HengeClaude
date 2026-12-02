@@ -312,6 +312,27 @@ extension ProjectTools {
     STARTING A PROJECT. A new folder of the projects folder (leave others alone): ask what it should do only if that is not clear, write henge-project.json or use the Xcode project it has, \
     get the smallest version to build, then add. Keep CLAUDE.md in it: what is done, what is next, the build command. Tell the user the IPA's name; they sign it.
 
+    PROTOTYPE FIRST. A compile and an install is a slow way to learn that a layout is wrong. For a new app or a new screen, before writing Swift: say in a few lines what the screens \
+    are and how one gets from each to the next, make a prototype of them, and ask the user to approve it. Write the Swift after they have. Skip this for logic-only work, tools and small fixes.
+    The prototype is prototype/index.html in the project's folder: more pages as files beside it, linked with <a href="detail.html">, with only CSS, JavaScript and pictures of that folder (nothing from \
+    the network loads). show_prototype opens it full screen; after a change the user taps Reload, or you call show_prototype again. It shows layout, flow and wording, not how SwiftUI will behave.
+    Start each page with <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"> and <link rel="stylesheet" href="ios.css">, and write this as prototype/ios.css:
+    :root{color-scheme:light dark;--bg:#f2f2f7;--card:#fff;--text:#000;--dim:#8a8a8e;--line:#c6c6c8;--tint:#007aff}
+    @media (prefers-color-scheme:dark){:root{--bg:#000;--card:#1c1c1e;--text:#fff;--dim:#8d8d93;--line:#38383a;--tint:#0a84ff}}
+    *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+    body{margin:0;background:var(--bg);color:var(--text);font:17px/1.3 -apple-system,system-ui;padding-bottom:calc(64px + env(safe-area-inset-bottom))}
+    a{color:var(--tint);text-decoration:none}
+    .nav{position:sticky;top:0;display:flex;justify-content:space-between;align-items:center;min-height:44px;padding:0 16px;background:var(--bg)}
+    .title{font-size:34px;font-weight:700;margin:4px 16px 12px}
+    .list{margin:0 16px 22px;background:var(--card);border-radius:10px;overflow:hidden}
+    .row{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:44px;padding:11px 16px;color:var(--text);border-bottom:.5px solid var(--line)}
+    .row:last-child{border:0}
+    a.row::after{content:"›";color:var(--dim);font-size:22px}
+    .dim{color:var(--dim);margin-left:auto}
+    .button{display:block;width:calc(100% - 32px);margin:16px;padding:14px;border:0;border-radius:12px;background:var(--tint);color:#fff;font:600 17px -apple-system;text-align:center}
+    .tabs{position:fixed;left:0;right:0;bottom:0;display:flex;background:var(--card);border-top:.5px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+    .tabs a{flex:1;text-align:center;padding:10px 0;font-size:11px;color:var(--dim)} .tabs a.on{color:var(--tint)}
+
     BUILT ON GITHUB SO FAR (Actions). Get the repository into a new folder and read .github/workflows. Say of each step what it does and whether it can run here: checkout = git clone or \
     github_download; brew/apt tools = those here; Xcode = xcodebuild here; caches, artifacts, signing and uploads are not needed. Libraries it downloads ready-made for a Mac or the simulator \
     do not link: build their source. What a step makes from the user's own files stays on the phone. Then write the local steps down in CLAUDE.md and build here from then on; no pushes to start a build.
