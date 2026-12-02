@@ -1,5 +1,5 @@
 /* An exception a program does not catch ends that program, not the app: test_tl_throw HELLO THROWER (what the terminal
-   runs, and tests/tl/throw.cpp). */
+   runs, and tests/tl/throw.cpp), and a bad memory access too (a third program, tests/tl/segv.c). */
 #include <CoreFoundation/CoreFoundation.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -20,6 +20,9 @@ void henge_tool_print(void) {}
 void henge_tool_debug_print(void) {}
 void henge_tool_swift(void) {}
 int henge_vm_state(void) { return 0; }
+/* Written in Swift in the app (ToolSwiftArgs.swift, ProjectTools.swift): stand-ins, so the test links. */
+void *henge_tool_swift_args(int argc, const char *const *argv) { (void)argc, (void)argv; return NULL; }
+void henge_tool_read_line(void) {}
 HengeDualMapping *henge_ios_jit_get_mapping(void) { return &mapping; }
 static char said[4096];
 static size_t nsaid;
@@ -39,6 +42,15 @@ static void run(const char *how, int want, const char *text) {
     int rc = henge_tl_tool_run(args[2], 2, argv, env, "/private/tmp", output, NULL);
     int ok = rc == want && strstr(said, "caught\n") && strstr(said, text);
     fprintf(stderr, "%s %s: %d\n", ok ? "ok  " : "FAIL", how, rc);
+    if (!ok) failures++, fprintf(stderr, "%s\n", said);
+}
+/* A bad memory access ends that run with a shell's code for the signal; this process goes on. */
+static void fault(const char *how, int want, const char *text) {
+    const char *argv[] = {args[3], how, NULL}, *env[] = {NULL};
+    nsaid = 0, said[0] = 0;
+    int rc = henge_tl_tool_run(args[3], how ? 2 : 1, argv, env, "/private/tmp", output, NULL);
+    int ok = rc == want && strstr(said, "start\n") && strstr(said, text) && strstr(said, "faulted at:");
+    fprintf(stderr, "%s fault %s: %d\n", ok ? "ok  " : "FAIL", how ? how : "main", rc);
     if (!ok) failures++, fprintf(stderr, "%s\n", said);
 }
 static atomic_int main_alive;
@@ -64,6 +76,12 @@ static void *tests(void *x) {
     henge_tl_tool_away(1);
     run("main", 134, "in the background");
     henge_tl_tool_away(0);
+    fault(NULL, 139, "memory it does not have (address 0x0)");
+    fault(NULL, 139, "memory it does not have (address 0x0)");
+    fault("bus", 138, "a bus error");
+    fault("thread", 139, "memory it does not have");
+    fault(NULL, 139, "memory it does not have");
+    run("none", 0, "end");
     /* An app's program keeps its memory: it is not loaded over. */
     const char *env[] = {NULL};
     for (int i = 0; i < 3; i++) { /* each run in the place of the one before: its categories' methods are the newest's */
@@ -82,7 +100,7 @@ static void *tests(void *x) {
     _exit(failures != 0);
 }
 int main(int argc, char **argv) {
-    if (argc < 3) return 2;
+    if (argc < 4) return 2;
     args = argv;
     setenv("HV_JIT_SPLIT", "1", 1); /* the iOS shape */
     if (hv_jit_region_open(&jit, (size_t)1200 << 20)) { fprintf(stderr, "no JIT region\n"); return 2; }

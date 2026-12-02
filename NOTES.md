@@ -102,3 +102,12 @@
 - File picker's Open button did nothing in 101.205 (SwiftUI .fileImporter; several in one screen conflict).
   Attachments.swift now uses UIKit DocPicker: UIDocumentPickerViewController(asCopy: true) shown from the top screen.
   Picker tmp copies are deleted after copying into Projects/Attachments. Verified by user 2026-11-30.
+
+## 101.210 (2026-12-02): a tool's bad memory access ends the tool, not the app
+- Phases A to D of the fix plan are 101.210 to 101.213: a 101.209 IPA was already released.
+- tl/loader/tl_tool.h: tool threads' exception port now also takes EXC_BAD_ACCESS and EXC_ARITHMETIC. tool_faulted ends only that run: exit 139 (SIGSEGV), 138 (SIGBUS), 136 (SIGFPE), "terminated: ..." and "faulted at:" in henge.log. It drops its own fault port first, so a fault while handling one goes to the signal handlers as before; the loader's alias and in-place probes are left to their signals.
+- Knob: HENGE_TOOL_FAULTS=0 restores the old behaviour (HENGE_TOOL_TRAPS=0 turns off both). Settings > Engine options, then quit and reopen Foundry.
+- Limits: a fault while holding a system lock can still hang the app later; a stack overflow still takes the old path.
+- Mac: test-tl-throw 0 failures (new fault cases, tests/tl/segv.c); with HENGE_TOOL_FAULTS=0 the test process dies with 139 at the first fault. The loader tests needed stand-ins for two Swift symbols to link at all. test_tl_glue: exit3 passes; the main run has 4 failures before and after, because tl/Makefile cannot link build/tlrun, so there is no test disk image. The arithmetic case is not tested.
+- Phone test: compile tests/tl/segv.c with clang in the terminal, run it three times (expect "terminated: ... memory ..." and exit 139, Foundry stays up), then a small autoconf ./configure without cross_compiling=yes.
+- Built on the Mac only, not run on the phone.

@@ -402,6 +402,42 @@ static void tool_trapped(unsigned long insn) {
     tool_done(r, 133, 1);
     for (;;) pause();
 }
+/* A bad memory access or an arithmetic fault ends the program it was in the same way, with the code a shell gives that
+   signal (139, 138, 136): otherwise the signal reaches the terminal program's handler, which ends the app. A tool cannot
+   set its own handlers for these (tool_sigaction), so nothing is taken from it. HENGE_TOOL_FAULTS=0 turns this off.
+   A fault while the thread holds a system lock (malloc, dyld, objc) can still hang the app later. */
+#define TOOL_FAULT_MASK (EXC_MASK_BAD_ACCESS | EXC_MASK_ARITHMETIC)
+static int tool_faults_on(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("HENGE_TOOL_FAULTS"); on = !(e && e[0] == '0'); }
+    return on;
+}
+static void tool_faulted(unsigned long sig, unsigned long addr) {
+    /* A fault from here on goes to the signal handlers as before, not round and round through this. */
+    mach_port_t self = mach_thread_self();
+    thread_set_exception_ports(self, TOOL_FAULT_MASK, MACH_PORT_NULL, EXCEPTION_DEFAULT, THREAD_STATE_NONE);
+    mach_port_deallocate(mach_task_self(), self);
+    TlToolRun *r = pthread_getspecific(g_tool_key);
+    if (!r) tool_call_stack_run(&r);
+    if (!r) { if (g_app_terminate) g_app_terminate(); abort(); } /* not a tool's: a system thread that once ran its block */
+    const int code = 128 + (int)sig;
+    char why[240];
+    int n;
+    if (sig == SIGFPE) n = snprintf(why, sizeof why, "terminated: the program had an arithmetic fault");
+    else n = snprintf(why, sizeof why, "terminated: %s (address 0x%lx)", sig == SIGBUS ? "the program had a bus error" : "the program read or wrote memory it does not have", addr);
+    n += snprintf(why + n, sizeof why - n, "%s\n", tl_tool_away ? " (Henge is in the background, where iOS gives it no GPU)" : "");
+    if (n >= (int)sizeof why) n = sizeof why - 1;
+    tl_log("%s: %.*s", r->exe->path, n - 1, why);
+    tool_text_to(r, 2, why, (size_t)n);
+    void *here[40];
+    tool_say_stack(r, "faulted at", here, backtrace(here, 40));
+    if (!r->keeps && pthread_equal(pthread_self(), r->thread)) {
+        r->code = code;
+        pthread_exit(NULL);
+    }
+    tool_done(r, code, 1);
+    for (;;) pause();
+}
 static void *tool_trap_loop(void *x) {
     (void)x;
     pthread_setname_np("tool traps");
@@ -425,7 +461,9 @@ static void *tool_trap_loop(void *x) {
             uint32_t insn = 0;
             vm_size_t got = 0;
             int ours = 0;
-            if (vm_read_overwrite(mach_task_self(), (vm_address_t)pc, 4, (vm_address_t)&insn, &got) == KERN_SUCCESS && got == 4) {
+            const int fault = m.exception == EXC_BAD_ACCESS || m.exception == EXC_ARITHMETIC;
+            if (fault) ours = !g_alias_probing; /* the loader's own probes expect their signal */
+            else if (vm_read_overwrite(mach_task_self(), (vm_address_t)pc, 4, (vm_address_t)&insn, &got) == KERN_SUCCESS && got == 4) {
                 if ((insn & 0xffe0001f) == 0xd4200000) { /* brk #imm */
                     unsigned imm = (insn >> 5) & 0xffff;
                     ours = imm != 0 && imm != 0xf00d && imm != 0x69;
@@ -434,9 +472,15 @@ static void *tool_trap_loop(void *x) {
             if (ours) {
                 uintptr_t sp = ((uintptr_t)arm_thread_state64_get_sp(st) - 512) & ~(uintptr_t)15;
                 st.__x[0] = insn;
+                if (fault) {
+                    /* As the kernel makes signals of these: a bad address is SIGSEGV, another bad access SIGBUS. */
+                    st.__x[0] = m.exception == EXC_ARITHMETIC ? SIGFPE : m.code[0] == KERN_INVALID_ADDRESS ? SIGSEGV : SIGBUS;
+                    st.__x[1] = m.exception == EXC_ARITHMETIC ? 0 : (uint64_t)m.code[1];
+                }
                 arm_thread_state64_set_sp(st, sp);
-                arm_thread_state64_set_lr_fptr(st, (void *)(pc + 4)); /* the trap shows in its backtrace */
-                arm_thread_state64_set_pc_fptr(st, tool_trapped);
+                arm_thread_state64_set_lr_fptr(st, (void *)(fault ? pc : pc + 4)); /* the trap or fault shows in its backtrace */
+                if (fault) arm_thread_state64_set_pc_fptr(st, tool_faulted);
+                else arm_thread_state64_set_pc_fptr(st, tool_trapped);
                 y.ret = KERN_SUCCESS;
                 y.flavor = ARM_THREAD_STATE64;
                 y.nstate = ARM_THREAD_STATE64_COUNT;
@@ -466,7 +510,8 @@ static void tool_trap_watch(void) {
     pthread_once(&g_trap_once, tool_trap_init);
     if (!g_trap_port) return;
     mach_port_t self = mach_thread_self();
-    thread_set_exception_ports(self, EXC_MASK_BREAKPOINT | EXC_MASK_BAD_INSTRUCTION, g_trap_port,
+    const exception_mask_t mask = EXC_MASK_BREAKPOINT | EXC_MASK_BAD_INSTRUCTION | (tool_faults_on() ? TOOL_FAULT_MASK : 0);
+    thread_set_exception_ports(self, mask, g_trap_port,
                                (exception_behavior_t)(EXCEPTION_STATE | MACH_EXCEPTION_CODES), ARM_THREAD_STATE64);
     mach_port_deallocate(mach_task_self(), self);
 }
