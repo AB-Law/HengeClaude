@@ -1866,6 +1866,17 @@ TlImage *tl_load_replaceable(const char *path, TlImage *replacing, char *err, si
     return im;
 }
 
+/* Whether a tool is at work now: a run, or a child a tool started, that has not ended. A copy left stuck stays listed
+   for good, so being listed is not enough. */
+int tl_tool_busy(void) {
+    int busy = 0;
+    pthread_mutex_lock(&g_tool_lock);
+    for (int i = 0; i < TL_MAX_NS && !busy; i++) busy = g_tool_runs[i] && !g_tool_runs[i]->ended;
+    for (TlToolChild *c = g_tool_children; c && !busy; c = c->next) busy = !c->done;
+    pthread_mutex_unlock(&g_tool_lock);
+    return busy;
+}
+
 void tl_tool_stop(TlImage *tool) {
     pthread_mutex_lock(&g_tool_lock);
     for (int i = 0; i < TL_MAX_NS; i++)

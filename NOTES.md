@@ -128,3 +128,12 @@
 - Mac: test-tl-throw 0 failures at default (3 heaps kept: the runs of the test program that links Metal), =1 (196 kept) and =0 (none). test_tl_glue as before. No MoltenVK program was run.
 - Phone test: three starts of the MoltenVK program in one launch, with HENGE_TOOL_KEEP_ZONE=0 and again without it; read henge.log for "mvk-error" and "kept the heap". Then one normal build.
 - Built on the Mac only, not run on the phone.
+
+## 101.213 (2026-12-02): running tools keep Foundry awake in the background
+- tl_tool_busy() (tl_tool.h), henge_tl_tool_busy() for Swift; TerminalSession.working counts it before the 45 s drawing rule and before the 1 h cap. FIX-PLAN.md counted every listed run; a stuck copy stays listed for good, so only runs that have not ended count.
+- Consequence: a tool left waiting or serving in the background (a server) keeps Foundry awake with no time limit while Claude runs.
+- Docs: BUILD-NOTES.md and GETTING-STARTED.md: on screen only while a program that draws runs; builds carry on with Settings > Keep Foundry awake on.
+- No knob of its own: Settings > Keep Foundry awake off turns all of it off.
+- Mac: test-tl-throw 0 failures, with a new busy check. The Swift change was not compiled: this Mac has no iOS SDK.
+- Phone test: start a build of 10+ minutes (once as a make from Claude's Bash tool), lock the screen, come back; henge.log should show "keepalive ... staying awake (silent audio)" and the build should have finished.
+- Built on the Mac only, not run on the phone.

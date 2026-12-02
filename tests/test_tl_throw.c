@@ -26,8 +26,10 @@ void henge_tool_read_line(void) {}
 HengeDualMapping *henge_ios_jit_get_mapping(void) { return &mapping; }
 static char said[4096];
 static size_t nsaid;
+static atomic_int busy_seen; /* henge_tl_tool_busy while a run was saying something */
 static void output(void *c, const char *p, size_t n) {
     (void)c;
+    if (henge_tl_tool_busy()) atomic_store(&busy_seen, 1);
     if (nsaid + n < sizeof said) memcpy(said + nsaid, p, n), nsaid += n, said[nsaid] = 0;
 }
 static void drawn(const char *b, size_t n) { (void)b, (void)n; }
@@ -82,6 +84,9 @@ static void *tests(void *x) {
     fault("thread", 139, "memory it does not have");
     fault(NULL, 139, "memory it does not have");
     run("none", 0, "end");
+    /* Busy during a run, not after: also not for the copy the fault on another thread left stuck. */
+    if (!atomic_load(&busy_seen) || henge_tl_tool_busy()) failures++, fprintf(stderr, "FAIL busy: during %d, after %d\n", atomic_load(&busy_seen), henge_tl_tool_busy());
+    else fprintf(stderr, "ok   busy\n");
     /* An app's program keeps its memory: it is not loaded over. */
     const char *env[] = {NULL};
     for (int i = 0; i < 3; i++) { /* each run in the place of the one before: its categories' methods are the newest's */

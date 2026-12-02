@@ -39,13 +39,14 @@ final class TerminalSession: ObservableObject {
     }
 
     /// The program is at work: it drew something a short while ago (Claude Code's progress line moves the whole time it
-    /// works, and stands still while it waits for the person), or a tool it called has not answered yet. KeepAlive asks.
+    /// works, and stands still while it waits for the person), a tool it called has not answered yet, or a tool (a
+    /// compiler, a make) is running, however silent and however long. KeepAlive asks.
     var working: Bool {
         lock.lock()
         let recent = ProcessInfo.processInfo.systemUptime - lastOutput < 45, over = ended
         lock.unlock()
         guard started, !over, !ProgramRunner.active, let server else { return false } // Claude's only: others may draw on and on
-        if server.busy { return true }
+        if server.busy || henge_tl_tool_busy() != 0 { return true }
         // A screen that only moves (no network, a status line) is not worth the battery for longer than this.
         if let left, ProcessInfo.processInfo.systemUptime - max(left, server.called) > 3600 { return false }
         return recent

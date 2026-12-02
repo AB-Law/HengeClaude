@@ -135,6 +135,7 @@ int tl_tool_exists(const char *name);
 void *tl_tool_file_action(const char *symbol);
 int tl_tool_kill(pid_t pid);
 void tl_tool_stop(TlImage *tool);
+int tl_tool_busy(void); /* a tool or a tool's child is running */
 /* Those tl_tool_command started in this folder, and what they started. */
 void tl_tool_stop_in(const char *cwd);
 /* A program to run with tl_tool_run_at that is built again and again: each build loads in place of the one before

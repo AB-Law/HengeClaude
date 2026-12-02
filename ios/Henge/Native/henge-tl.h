@@ -70,6 +70,8 @@ int henge_tl_program_run(const char *path, const char *argv0, const char *entry,
 /* Makes the running program end; the running tools that henge_tl_tool_run started in this folder, and theirs. */
 void henge_tl_program_stop(void);
 void henge_tl_tool_stop(const char *cwd);
+/* Whether a tool or a tool's child is running now (KeepAlive). */
+int henge_tl_tool_busy(void);
 /* Whether Henge is in the background: said with the exception that ended a program. */
 void henge_tl_tool_away(int away);
 
