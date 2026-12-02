@@ -1,6 +1,7 @@
 /* An exception a program does not catch ends that program, not the app: test_tl_throw HELLO THROWER (what the terminal
    runs, and tests/tl/throw.cpp), and a bad memory access too (a third program, tests/tl/segv.c). */
 #include <CoreFoundation/CoreFoundation.h>
+#include <mach/mach.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -55,6 +56,52 @@ static void fault(const char *how, int want, const char *text) {
     fprintf(stderr, "%s fault %s: %d\n", ok ? "ok  " : "FAIL", how ? how : "main", rc);
     if (!ok) failures++, fprintf(stderr, "%s\n", said);
 }
+/* After a tool's blocks, none of the system's threads may still send its faults to the tool's handler: a later fault
+   of the app's own there would lose its stack. */
+static void ports_left(void) {
+    __block atomic_int left = 0;
+    dispatch_apply(64, dispatch_get_global_queue(0, 0), ^(size_t i) {
+        (void)i;
+        exception_mask_t masks[EXC_TYPES_COUNT];
+        mach_port_t ports[EXC_TYPES_COUNT];
+        exception_behavior_t behaviors[EXC_TYPES_COUNT];
+        thread_state_flavor_t flavors[EXC_TYPES_COUNT];
+        mach_msg_type_number_t n = EXC_TYPES_COUNT;
+        mach_port_t self = mach_thread_self();
+        if (!thread_get_exception_ports(self, EXC_MASK_BAD_ACCESS | EXC_MASK_BREAKPOINT, masks, &n, ports, behaviors, flavors))
+            for (mach_msg_type_number_t k = 0; k < n; k++)
+                if (MACH_PORT_VALID(ports[k])) { atomic_fetch_add(&left, 1); mach_port_deallocate(mach_task_self(), ports[k]); }
+        mach_port_deallocate(mach_task_self(), self);
+        usleep(5000);
+    });
+    const int n = atomic_load(&left);
+    fprintf(stderr, "%s ports left on system threads: %d\n", n ? "FAIL" : "ok  ", n);
+    failures += n != 0;
+}
+/* A tool that has said nothing for longer than HENGE_TOOL_QUIET_CAP seconds no longer counts as busy. */
+static void *quiet_run(void *x) {
+    (void)x;
+    const char *argv[] = {args[3], "quiet", NULL}, *env[] = {NULL};
+    return (void *)(long)henge_tl_tool_run(args[3], 2, argv, env, "/private/tmp", output, NULL);
+}
+static void quiet(void) {
+    setenv("HENGE_TOOL_QUIET_CAP", "2", 1);
+    pthread_t t;
+    nsaid = 0, said[0] = 0;
+    pthread_create(&t, NULL, quiet_run, NULL);
+    sleep(1);
+    const int early = henge_tl_tool_busy();
+    usleep(2300000);
+    const int late = henge_tl_tool_busy();
+    setenv("HENGE_TOOL_QUIET_CAP", "0", 1);
+    const int uncapped = henge_tl_tool_busy();
+    void *rc;
+    pthread_join(t, &rc);
+    unsetenv("HENGE_TOOL_QUIET_CAP");
+    const int ok = early == 1 && late == 0 && uncapped == 1 && !rc;
+    fprintf(stderr, "%s quiet cap: busy %d at 1 s, %d past the cap, %d with no cap\n", ok ? "ok  " : "FAIL", early, late, uncapped);
+    failures += !ok;
+}
 static atomic_int main_alive;
 static void *tests(void *x) {
     (void)x;
@@ -83,6 +130,17 @@ static void *tests(void *x) {
     fault("bus", 138, "a bus error");
     fault("thread", 139, "memory it does not have");
     fault(NULL, 139, "memory it does not have");
+    fault("deep", 139, "ran out of stack");
+    fault("deep", 139, "ran out of stack");
+    fault("deepthread", 139, "ran out of stack");
+    fault("queue", 139, "memory it does not have");
+    {
+        const char *argv[] = {args[3], "blocks", NULL}, *env[] = {NULL};
+        const int rc = henge_tl_tool_run(args[3], 2, argv, env, "/private/tmp", output, NULL);
+        if (rc) failures++, fprintf(stderr, "FAIL blocks: %d\n", rc);
+    }
+    ports_left();
+    quiet();
     run("none", 0, "end");
     /* Busy during a run, not after: also not for the copy the fault on another thread left stuck. */
     if (!atomic_load(&busy_seen) || henge_tl_tool_busy()) failures++, fprintf(stderr, "FAIL busy: during %d, after %d\n", atomic_load(&busy_seen), henge_tl_tool_busy());

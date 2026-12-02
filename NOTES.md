@@ -134,6 +134,22 @@
 - Consequence: a tool left waiting or serving in the background (a server) keeps Foundry awake with no time limit while Claude runs.
 - Docs: BUILD-NOTES.md and GETTING-STARTED.md: on screen only while a program that draws runs; builds carry on with Settings > Keep Foundry awake on.
 - No knob of its own: Settings > Keep Foundry awake off turns all of it off.
-- Mac: test-tl-throw 0 failures, with a new busy check. The Swift change was not compiled: this Mac has no iOS SDK.
+- Mac: test-tl-throw 0 failures, with a new busy check. The Swift change was not compiled at the time (see the simulator entry below).
 - Phone test: start a build of 10+ minutes (once as a make from Claude's Bash tool), lock the screen, come back; henge.log should show "keepalive ... staying awake (silent audio)" and the build should have finished.
 - Built on the Mac only, not run on the phone.
+
+## iOS simulator check of 101.210 to 101.213 (2026-12-02)
+- All of ios/Henge's Swift (with ios/HengeJITHelper/HengeJITMessages.swift) type-checks against the iOS 27.2 simulator SDK.
+- tests/test_tl_throw.c built for arm64-apple-ios17.0-simulator and run with simctl spawn: 0 failures. HENGE_TOOL_LINKEDIT=1 with HENGE_TOOL_KEEP_ZONE=0: 0 failures. HENGE_TOOL_FAULTS=0: the process dies with 139 at the first fault.
+- Same place, scratch harness: the Command Line Tools clang, loaded as a tool, built tests/tl/segv.c (with ld); the result ran three times, each exit 139 "terminated: ... memory ...", and clang ran again afterwards. Region after clang (two copies) and ld: 388 MB with HENGE_TOOL_LINKEDIT=1, 297 MB by default. ld kept no heap.
+- The app itself, from a scratch copy of 101.213 changed only to build for the simulator (libslirp, pairing and installer stand-ins, no JIT helper, the JIT region from host/jit_region.c; none of this is in the repository): launched, JIT on. A stand-in program named claude-demo in the Mac Apps terminal started tools with posix_spawn: segv three times, each 139, the app stayed up. Then a silent 150 s tool: sent to the background after 67 s without output, henge.log "in the background: staying awake (silent audio)"; "keepalive off: nothing left to keep" about 45 s after the tool ended. Claude Code itself was not run.
+- Not covered: the simulator runs on the Mac's kernel, so the phone's JIT, memory limits, suspension in the background and GPU are untested. Phase C has no MoltenVK run.
+
+## 101.214 (2026-12-02): review fixes to 101.210 and 101.213
+- Stack overflow in a tool: tool_faulted now runs on a fresh 256 KB stack (it ran on the exhausted one, and the app died). Exit 139, "the program ran out of stack". Under HENGE_TOOL_FAULTS as before.
+- Background time: tl_tool_busy no longer counts tools once none has started, ended or printed for 3 hours. HENGE_TOOL_QUIET_CAP (seconds, 0: no limit). A server that keeps printing still keeps the phone awake; a build silent for over 3 hours would be dropped.
+- tool_as gives a system thread back its previous exception ports, so a later fault of the app's own there reaches crash_log. A tool's other system-thread callbacks (not blocks wrapped by tool_as) are no longer covered by a port a block left behind.
+- Found by the new tests, older than this branch: once a run had ended or been stopped, a block of its on a dispatch thread called pthread_exit at its next wait, which ends the app. Threads only lent to a tool are no longer exited (tool_point).
+- Mac: test-tl-throw 0 failures, 5 runs of 5 (new: deep, deepthread, queue, blocks, quiet cases). Before the fixes the deep case killed the process; with the port restore removed the port check fails (60 left). tl_loader.c compiles for arm64 iOS. test_tl_glue as before.
+- iOS simulator: the same tests with simctl spawn, 0 failures, 2 runs of 2. The app, rebuilt from the scratch copy as in the entry above (rebuild its libhengetl.a too, not only the app: a first try ran the old loader and died on the deep case in tool_faulted): a stand-in program ran segv with no argument, deep, deepthread, queue and again none; each ended with 139 and the app stayed up. The simulator needed two restarts on the way (it had stopped launching any app).
+- Built on the Mac only, not run on the phone. Phone test: as 101.210, plus a deeply recursive program (tests/tl/segv.c with the argument deep).

@@ -11,7 +11,8 @@ load them with `. henge-build-env.sh` at the top of a build script. Python build
 - The app has a 1.5 GB area for program code that **only empties when Henge restarts**. When it fills,
   tools fail with exit code 127 (llvm-ar and llvm-objcopy show this first). Restart Henge, then carry on.
 - Keep Henge **on screen while a program that draws runs** (run_program, games), or the graphics side gets lost.
-  Builds carry on in the background while Settings > Keep Foundry awake is on.
+  Builds carry on in the background while Settings > Keep Foundry awake is on. Tools that have all been
+  silent for 3 hours (HENGE_TOOL_QUIET_CAP, seconds; 0: no limit) no longer keep it awake.
 - **Never run programs that configure builds and runs** (test programs). They crash Henge.
 - Use one job only (`JOBS=1`, `make -j1`).
 - Don't use paths with spaces for builds (FFmpeg and others break). Use a space-free HOME/build folder.
